@@ -45,7 +45,7 @@ import java.util.Locale
  * Différences avec NoTube Player :
  *   - un seul site (Discord), donc pas de menu de navigation ni d'allowlist multi-domaines
  *   - images et vidéos coupées en permanence, pas seulement sur une page donnée
- *   - quotas propres : 5 sessions de 3 minutes par jour, 3 h de cooldown entre chacune
+ *   - quotas propres : 5 sessions de 5 minutes par jour, 2 h de cooldown entre chacune
  *   - l'app ne se déclare pas navigateur générique (cf. AndroidManifest)
  */
 class MainActivity : AppCompatActivity() {
@@ -67,9 +67,9 @@ class MainActivity : AppCompatActivity() {
         private const val PREF_SESSION_START_MS = "session_start_ms"
         private const val PREF_SESSIONS_USED = "sessions_used"
 
-        private const val SESSION_LIMIT_MS = 3 * 60 * 1000L          // 3 minutes
-        private const val WAIT_TIME_MS = 3 * 60 * 60 * 1000L         // 3 heures
-        private const val DAILY_SESSIONS_LIMIT = 5                   // 5 x 3 min = 15 min / jour
+        private const val SESSION_LIMIT_MS = 5 * 60 * 1000L          // 5 minutes
+        private const val WAIT_TIME_MS = 2 * 60 * 60 * 1000L         // 2 heures
+        private const val DAILY_SESSIONS_LIMIT = 5                   // 5 x 5 min = 25 min / jour
         private val ALLOWED_DOMAINS = listOf(
             "discord.com",
             "discord.gg",
@@ -340,8 +340,8 @@ class MainActivity : AppCompatActivity() {
         val cooldownEnd = sessionEnd + WAIT_TIME_MS
 
         if (currentTime < sessionEnd) return AccessState.ALLOWED
-        if (currentTime < cooldownEnd) return AccessState.COOLDOWN
         if (sessionsUsed >= DAILY_SESSIONS_LIMIT) return AccessState.DAILY_LIMIT_REACHED
+        if (currentTime < cooldownEnd) return AccessState.COOLDOWN
 
         return AccessState.CAN_START_NEW_SESSION
     }
@@ -360,7 +360,7 @@ class MainActivity : AppCompatActivity() {
                 webView.loadUrl(url)
             }
             AccessState.ALLOWED -> {
-                android.util.Log.i(TAG_SESSION, "SESSION_RESUME (fenêtre de 3 min encore ouverte)")
+                android.util.Log.i(TAG_SESSION, "SESSION_RESUME (fenêtre de 5 min encore ouverte)")
                 webView.loadUrl(url)
             }
             AccessState.COOLDOWN -> {
