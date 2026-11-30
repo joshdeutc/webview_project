@@ -6,11 +6,18 @@
     android:layout_height="match_parent"
     android:background="@color/background_dark">
 
-    <WebView
-        android:id="@+id/webView"
+    <FrameLayout
+        android:id="@+id/webViewContainer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_above="@id/bottomMenuScroll" />
+        android:layout_above="@id/bottomMenuScroll">
+
+        <WebView
+            android:id="@+id/webView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+    </FrameLayout>
 
     <!-- Floating Action Button for Refresh -->
     <com.google.android.material.floatingactionbutton.FloatingActionButton

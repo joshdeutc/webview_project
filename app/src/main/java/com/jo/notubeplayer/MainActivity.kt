@@ -126,6 +126,7 @@ class MainActivity : AppCompatActivity() {
         private val NOTUBE_HOST_REGEX = Regex("""(^|\.)notube\.[a-z]+$""")
     }
 
+    private lateinit var webViewContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var fabRefresh: FloatingActionButton
     private lateinit var progressContainer: FrameLayout
@@ -151,7 +152,64 @@ class MainActivity : AppCompatActivity() {
 
     private var defaultMobileUserAgent: String = ""
     private var currentMainUrl: String = ""
+    private var isShowingMessenger: Boolean = false
+    private var isActivityResumed: Boolean = false
     private val chromeClient = NoTubeChromeClient()
+
+    private val messengerHostCallbacks = object : MessengerEngine.HostCallbacks {
+        override fun onMessengerPageStarted(url: String) {
+            if (!isShowingMessenger) return
+            showProgress()
+            errorOverlay.visibility = View.GONE
+        }
+
+        override fun onMessengerProgress(progress: Int) {
+            if (!isShowingMessenger) return
+            updateProgress(progress)
+        }
+
+        override fun onMessengerPageFinished(url: String) {
+            if (!isShowingMessenger) return
+            hideProgress()
+            hideSplash()
+        }
+
+        override fun onMessengerMainFrameError() {
+            if (!isShowingMessenger) return
+            if (!isNetworkAvailable()) {
+                showError()
+            }
+        }
+
+        override fun onMessengerShowFileChooser(
+            filePathCallback: ValueCallback<Array<Uri>>?,
+            fileChooserParams: WebChromeClient.FileChooserParams?
+        ): Boolean {
+            return launchFileChooser(filePathCallback, fileChooserParams)
+        }
+
+        override fun onMessengerPermissionRequest(request: PermissionRequest) {
+            handleWebPermissionRequest(request)
+        }
+
+        override fun onMessengerDownload(
+            url: String,
+            userAgent: String,
+            contentDisposition: String,
+            mimeType: String
+        ) {
+            handleDownload(url, userAgent, contentDisposition, mimeType)
+        }
+
+        override fun onExternalLinkClicked(url: String) {
+            if (isUrlAllowed(url)) {
+                openStandardTab(url)
+            } else {
+                val host = try { Uri.parse(url).host } catch (_: Exception) { null }
+                showBlockedOverlay(getString(R.string.external_url_not_allowed, host ?: url), "🚫")
+            }
+        }
+    }
 
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -207,14 +265,13 @@ class MainActivity : AppCompatActivity() {
         setupScrollableMenu()
         requestNotificationPermission()
         registerDownloadReceiver()
+        MessengerNotificationService.start(this)
 
         if (!isNetworkAvailable()) {
             showError()
             return
         }
-        // Launched via a link from another app? Route through the allowlist.
-        // Otherwise, default to NoTube.
-        if (!handleViewIntent(intent)) {
+        if (!handleIncomingIntent(intent)) {
             loadNotube()
         }
     }
@@ -226,7 +283,17 @@ class MainActivity : AppCompatActivity() {
             showError()
             return
         }
-        handleViewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        if (intent.getBooleanExtra(MessengerNotificationHelper.EXTRA_OPEN_MESSENGER, false)) {
+            intent.removeExtra(MessengerNotificationHelper.EXTRA_OPEN_MESSENGER)
+            openMessengerTab()
+            return true
+        }
+        return handleViewIntent(intent)
     }
 
     /**
@@ -259,7 +326,11 @@ class MainActivity : AppCompatActivity() {
 
         android.util.Log.i(TAG_INTENT, "ALLOWED external intent: $url")
 
-        loadUrlWithSettings(url)
+        if (MessengerEngine.isMessengerDomainUrl(url)) {
+            openMessengerTab(targetUrl = url)
+        } else {
+            openStandardTab(url)
+        }
         return true
     }
 
@@ -280,12 +351,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindViews() {
+        webViewContainer = findViewById(R.id.webViewContainer)
         webView = findViewById(R.id.webView)
         webViewBasePaddingBottom = webView.paddingBottom
         fabRefresh = findViewById(R.id.fabRefresh)
 
         fabRefresh.setOnClickListener {
-            webView.reload()
+            if (isShowingMessenger) {
+                MessengerEngine.reload()
+            } else {
+                webView.reload()
+            }
         }
 
         progressContainer = findViewById(R.id.progressContainer)
@@ -313,7 +389,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnRetry).setOnClickListener {
             if (isNetworkAvailable()) {
                 errorOverlay.visibility = View.GONE
-                webView.reload()
+                if (isShowingMessenger) {
+                    MessengerEngine.reload()
+                } else {
+                    webView.reload()
+                }
             } else {
                 Toast.makeText(this, R.string.no_internet, Toast.LENGTH_SHORT).show()
             }
@@ -322,16 +402,51 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupScrollableMenu() {
         btnNavNotube.setOnClickListener { loadNotube() }
-        btnNavNovethic.setOnClickListener { loadUrlWithSettings(NOVETHIC_URL) }
-        btnNavBerserk.setOnClickListener { loadUrlWithSettings(BERSERK_URL) }
-        btnNavComutec.setOnClickListener { loadUrlWithSettings(COMUTEC_URL) }
-        btnNavMessenger.setOnClickListener { loadUrlWithSettings(MESSENGER_URL) }
-        btnNavGemini.setOnClickListener { loadUrlWithSettings(GEMINI_URL) }
-        btnNavAntigravity.setOnClickListener { loadUrlWithSettings(ANTIGRAVITY_URL) }
+        btnNavNovethic.setOnClickListener { openStandardTab(NOVETHIC_URL) }
+        btnNavBerserk.setOnClickListener { openStandardTab(BERSERK_URL) }
+        btnNavComutec.setOnClickListener { openStandardTab(COMUTEC_URL) }
+        btnNavMessenger.setOnClickListener { openMessengerTab() }
+        btnNavGemini.setOnClickListener { openStandardTab(GEMINI_URL) }
+        btnNavAntigravity.setOnClickListener { openStandardTab(ANTIGRAVITY_URL) }
+    }
+
+    private fun openMessengerTab(targetUrl: String? = null) {
+        blockedOverlay.visibility = View.GONE
+        errorOverlay.visibility = View.GONE
+        isShowingMessenger = true
+        webView.visibility = View.GONE
+        webView.onPause()
+
+        MessengerEngine.attachToActivity(
+            activity = this,
+            container = webViewContainer,
+            callbacks = messengerHostCallbacks,
+            targetUrl = targetUrl
+        )
+        if (targetUrl == null) {
+            MessengerEngine.openMessengerHomeIfOutsideMessages()
+        }
+        MessengerEngine.setUserVisible(isActivityResumed)
+        hideSplash()
+    }
+
+    private fun openStandardTab(url: String) {
+        blockedOverlay.visibility = View.GONE
+        errorOverlay.visibility = View.GONE
+        if (isShowingMessenger) {
+            isShowingMessenger = false
+            MessengerEngine.setUserVisible(false)
+            MessengerEngine.detachFromContainer(webViewContainer)
+        }
+        webView.visibility = View.VISIBLE
+        if (isActivityResumed) {
+            webView.onResume()
+        }
+        loadUrlWithSettings(url)
     }
 
     private fun loadNotube() {
-        loadUrlWithSettings(NOTUBE_URL)
+        openStandardTab(NOTUBE_URL)
     }
 
     private fun applySettingsForUrl(url: String) {
@@ -675,6 +790,10 @@ class MainActivity : AppCompatActivity() {
             return if (isUrlAllowed(url)) {
                 android.util.Log.i(TAG_NAV, "ALLOW [$frameType] $url")
                 if (request.isForMainFrame) {
+                    if (MessengerEngine.isMessengerDomainUrl(url)) {
+                        openMessengerTab(targetUrl = url)
+                        return true
+                    }
                     val desiredUa = if (isCurrentUrlMessenger(url)) DESKTOP_USER_AGENT else defaultMobileUserAgent
                     val uaChanged = desiredUa.isNotEmpty() && view.settings.userAgentString != desiredUa
                     currentMainUrl = url
@@ -745,7 +864,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-            if (isCurrentUrlMessenger(currentMainUrl) || isCurrentUrlGemini(currentMainUrl)) {
+            if (isShowingMessenger || isCurrentUrlMessenger(currentMainUrl) || isCurrentUrlGemini(currentMainUrl)) {
                 callback.onCustomViewHidden()
                 return
             }
@@ -756,7 +875,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             ))
-            webView.visibility = View.GONE
+            webViewContainer.visibility = View.GONE
             bottomMenuScroll.visibility = View.GONE
         }
 
@@ -764,7 +883,7 @@ class MainActivity : AppCompatActivity() {
             customView?.let {
                 val decorView = window.decorView as FrameLayout
                 decorView.removeView(it)
-                webView.visibility = View.VISIBLE
+                webViewContainer.visibility = View.VISIBLE
                 bottomMenuScroll.visibility = View.VISIBLE
                 customViewCallback?.onCustomViewHidden()
             }
@@ -777,44 +896,55 @@ class MainActivity : AppCompatActivity() {
             filePathCallback: ValueCallback<Array<Uri>>?,
             fileChooserParams: FileChooserParams?
         ): Boolean {
-            fileUploadCallback?.onReceiveValue(null)
-            fileUploadCallback = filePathCallback
-
-            val intent = try {
-                fileChooserParams?.createIntent()
-            } catch (e: Exception) {
-                null
-            } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-            }
-
-            return try {
-                fileChooserLauncher.launch(intent)
-                true
-            } catch (e: Exception) {
-                android.util.Log.e(TAG_NAV, "Erreur ouverture sélecteur de fichier", e)
-                fileUploadCallback?.onReceiveValue(null)
-                fileUploadCallback = null
-                false
-            }
+            return launchFileChooser(filePathCallback, fileChooserParams)
         }
 
         override fun onPermissionRequest(request: PermissionRequest) {
-            runOnUiThread {
-                val resources = request.resources
-                if (resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
-                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
-                        == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-                    } else {
-                        pendingAudioPermissionRequest = request
-                        requestAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
+            handleWebPermissionRequest(request)
+        }
+    }
+
+    private fun launchFileChooser(
+        filePathCallback: ValueCallback<Array<Uri>>?,
+        fileChooserParams: WebChromeClient.FileChooserParams?
+    ): Boolean {
+        fileUploadCallback?.onReceiveValue(null)
+        fileUploadCallback = filePathCallback
+
+        val intent = try {
+            fileChooserParams?.createIntent()
+        } catch (e: Exception) {
+            null
+        } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+
+        return try {
+            fileChooserLauncher.launch(intent)
+            true
+        } catch (e: Exception) {
+            android.util.Log.e(TAG_NAV, "Erreur ouverture sélecteur de fichier", e)
+            fileUploadCallback?.onReceiveValue(null)
+            fileUploadCallback = null
+            false
+        }
+    }
+
+    private fun handleWebPermissionRequest(request: PermissionRequest) {
+        runOnUiThread {
+            val resources = request.resources
+            if (resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED
+                ) {
+                    request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
                 } else {
-                    request.deny()
+                    pendingAudioPermissionRequest = request
+                    requestAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
+            } else {
+                request.deny()
             }
         }
     }
@@ -1286,7 +1416,10 @@ class MainActivity : AppCompatActivity() {
                 blockedOverlay.visibility = View.GONE
                 loadNotube()
             }
-            webView.canGoBack() -> {
+            isShowingMessenger && MessengerEngine.canGoBack() -> {
+                MessengerEngine.goBack()
+            }
+            !isShowingMessenger && webView.canGoBack() -> {
                 webView.goBack()
             }
             else -> {
@@ -1300,16 +1433,29 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        webView.onResume()
+        isActivityResumed = true
+        MessengerNotificationService.start(this)
+        if (isShowingMessenger) {
+            MessengerEngine.setUserVisible(true)
+        } else {
+            webView.onResume()
+        }
     }
 
     override fun onPause() {
         super.onPause()
-        webView.onPause()
+        isActivityResumed = false
+        MessengerEngine.setUserVisible(false)
+        if (!isShowingMessenger) {
+            webView.onPause()
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        isActivityResumed = false
+        MessengerEngine.setUserVisible(false)
+        MessengerEngine.detachFromActivity(this, if (::webViewContainer.isInitialized) webViewContainer else null)
         try {
             unregisterReceiver(downloadReceiver)
         } catch (_: Exception) { }
