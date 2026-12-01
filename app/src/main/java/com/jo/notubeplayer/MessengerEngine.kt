@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -14,6 +15,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -85,8 +87,12 @@ object MessengerEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
     private var contextWrapper: MutableContextWrapper? = null
-    private var webView: WebView? = null
+    private var webView: PersistentWebView? = null
     private var hostCallbacks: HostCallbacks? = null
+
+    private var activityContainer: FrameLayout? = null
+    private var offscreenContainer: FrameLayout? = null
+    private var offscreenContext: Context? = null
 
     @Volatile
     private var isUserVisible: Boolean = false
@@ -94,10 +100,9 @@ object MessengerEngine {
     private var hadMainFrameError: Boolean = false
     private var currentUrl: String = ""
 
-    // Suivi pour les notifications et le fallback titre / DOM
     @Volatile
-    private var lastWebNotifRealtimeMs: Long = 0L
-    private var baselineReady: Boolean = false
+    private var lastPrimaryNotifRealtimeMs: Long = 0L
+    private var titleBaselineReady: Boolean = false
     private var lastUnreadCount: Int = 0
     private var lastFlashTitle: String = ""
 
@@ -114,6 +119,18 @@ object MessengerEngine {
                host == "meta.com" || host.endsWith(".meta.com")
     }
 
+    fun setOffscreenHost(container: FrameLayout?, hostCtx: Context?) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { setOffscreenHost(container, hostCtx) }
+            return
+        }
+        offscreenContainer = container
+        offscreenContext = hostCtx
+        if (container != null && activityContainer == null) {
+            attachToOffscreenHostInternal()
+        }
+    }
+
     fun ensureInitialized(context: Context) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { ensureInitialized(context) }
@@ -123,6 +140,9 @@ object MessengerEngine {
         appContext = appCtx
         if (webView == null) {
             createMessengerWebView(appCtx)
+        }
+        if (activityContainer == null && offscreenContainer != null) {
+            attachToOffscreenHostInternal()
         }
         if (!hasLoadedInitialUrl) {
             hasLoadedInitialUrl = true
@@ -140,6 +160,7 @@ object MessengerEngine {
     ) {
         ensureInitialized(activity)
         hostCallbacks = callbacks
+        activityContainer = container
         val wv = webView ?: return
         contextWrapper?.baseContext = activity
 
@@ -157,6 +178,7 @@ object MessengerEngine {
             )
         }
         wv.visibility = View.VISIBLE
+        wv.resumeTimers()
         wv.onResume()
 
         if (!targetUrl.isNullOrBlank()) {
@@ -172,27 +194,62 @@ object MessengerEngine {
         }
     }
 
-    fun detachFromContainer(container: FrameLayout) {
-        val wv = webView ?: return
-        if (wv.parent === container) {
-            container.removeView(wv)
+    /**
+     * Transfère la WebView Messenger vers le VirtualDisplay hors-écran (Presentation)
+     * afin que Chromium garde une Surface et une fenêtre attachée en permanence en arrière-plan.
+     */
+    fun moveToOffscreenHost(fromContainer: FrameLayout? = null) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { moveToOffscreenHost(fromContainer) }
+            return
         }
-        appContext?.let { contextWrapper?.baseContext = it }
-        applyVirtualOffscreenBounds(wv)
-        wv.onResume()
+        if (fromContainer != null && activityContainer === fromContainer) {
+            activityContainer = null
+        } else if (fromContainer == null) {
+            activityContainer = null
+        }
+        attachToOffscreenHostInternal()
     }
 
     fun detachFromActivity(activity: Activity, container: FrameLayout?) {
         hostCallbacks = null
-        val wv = webView ?: return
-        if (container != null && wv.parent === container) {
-            container.removeView(wv)
+        if (container != null && activityContainer === container) {
+            activityContainer = null
         } else if (contextWrapper?.baseContext === activity) {
-            (wv.parent as? ViewGroup)?.removeView(wv)
+            activityContainer = null
         }
-        appContext?.let { contextWrapper?.baseContext = it }
-        applyVirtualOffscreenBounds(wv)
-        wv.onResume()
+        attachToOffscreenHostInternal()
+    }
+
+    private fun attachToOffscreenHostInternal() {
+        val wv = webView ?: return
+        val target = offscreenContainer
+        if (target != null) {
+            val parent = wv.parent as? ViewGroup
+            if (parent != null && parent !== target) {
+                parent.removeView(wv)
+            }
+            contextWrapper?.baseContext = offscreenContext ?: appContext ?: return
+            if (wv.parent !== target) {
+                target.addView(
+                    wv,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+            wv.visibility = View.VISIBLE
+            wv.resumeTimers()
+            wv.onResume()
+            android.util.Log.d(TAG, "Messenger WebView attached to OffscreenWebViewHost (isAttached=${wv.isAttachedToWindow})")
+        } else {
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            appContext?.let { contextWrapper?.baseContext = it }
+            applyVirtualOffscreenBounds(wv)
+            wv.resumeTimers()
+            wv.onResume()
+        }
     }
 
     fun setUserVisible(visible: Boolean) {
@@ -202,7 +259,10 @@ object MessengerEngine {
         }
         mainHandler.post {
             val bgFlag = if (visible) "false" else "true"
-            webView?.evaluateJavascript("window.__ntpIsBackground = $bgFlag;", null)
+            webView?.evaluateJavascript(
+                "window.__ntpIsBackground = $bgFlag; if (window.__ntpScanUnread) window.__ntpScanUnread();",
+                null
+            )
         }
     }
 
@@ -236,10 +296,14 @@ object MessengerEngine {
         webView?.goBack()
     }
 
-    fun checkHealthAndReconnect(context: Context, forceReloadIfError: Boolean = true) {
+    fun pokeBackgroundHeartbeat(context: Context, forceReloadIfError: Boolean = true) {
         mainHandler.post {
             ensureInitialized(context)
             val wv = webView ?: return@post
+            if (activityContainer == null && offscreenContainer != null && wv.parent !== offscreenContainer) {
+                attachToOffscreenHostInternal()
+            }
+            wv.resumeTimers()
             wv.onResume()
             val url = wv.url ?: ""
             if (hadMainFrameError || url.isBlank() || url == "about:blank") {
@@ -250,7 +314,8 @@ object MessengerEngine {
                     wv.loadUrl(MESSENGER_URL)
                 }
             } else {
-                injectRuntimeRuntimeHooks(wv)
+                injectRuntimeHooks(wv)
+                wv.evaluateJavascript("if (window.__ntpScanUnread) window.__ntpScanUnread();", null)
             }
         }
     }
@@ -258,18 +323,24 @@ object MessengerEngine {
     private fun applyVirtualOffscreenBounds(wv: WebView) {
         try {
             val wSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
-            val hSpec = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+            val hSpec = View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY)
             wv.measure(wSpec, hSpec)
-            wv.layout(0, 0, 1080, 1920)
+            wv.layout(0, 0, 1080, 960)
         } catch (_: Exception) {}
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createMessengerWebView(appCtx: Context) {
-        val wrapper = MutableContextWrapper(appCtx)
-        val wv = WebView(wrapper)
+        val baseCtx = offscreenContext ?: appCtx
+        val wrapper = MutableContextWrapper(baseCtx)
+        val wv = PersistentWebView(wrapper)
         contextWrapper = wrapper
         webView = wv
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // EMPÊCHE Android 14/15 App Freezer de geler le processus renderer Chromium en arrière-plan !
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
 
         wv.settings.apply {
             javaScriptEnabled = true
@@ -314,7 +385,36 @@ object MessengerEngine {
         }
 
         applyVirtualOffscreenBounds(wv)
+        wv.resumeTimers()
         wv.onResume()
+    }
+
+    private fun recreateAfterRendererGone() {
+        val appCtx = appContext ?: return
+        val prevActivityContainer = activityContainer
+        val prevCallbacks = hostCallbacks
+        val prevActivity = contextWrapper?.baseContext as? Activity
+
+        try {
+            val old = webView
+            (old?.parent as? ViewGroup)?.removeView(old)
+            old?.destroy()
+        } catch (_: Exception) {}
+
+        webView = null
+        hasLoadedInitialUrl = false
+        hadMainFrameError = false
+        titleBaselineReady = false
+
+        createMessengerWebView(appCtx)
+        if (prevActivity != null && prevActivityContainer != null && prevCallbacks != null) {
+            attachToActivity(prevActivity, prevActivityContainer, prevCallbacks, MESSENGER_URL)
+        } else {
+            attachToOffscreenHostInternal()
+            hasLoadedInitialUrl = true
+            currentUrl = MESSENGER_URL
+            webView?.loadUrl(MESSENGER_URL)
+        }
     }
 
     @Keep
@@ -327,7 +427,7 @@ object MessengerEngine {
             val cleanBody = (body ?: "").trim()
             if (cleanTitle.isEmpty() && cleanBody.isEmpty()) return
 
-            lastWebNotifRealtimeMs = SystemClock.elapsedRealtime()
+            lastPrimaryNotifRealtimeMs = SystemClock.elapsedRealtime()
             android.util.Log.i(TAG, "WebNotification received from=${cleanTitle.take(30)}")
 
             if (isUserVisible) return
@@ -335,7 +435,26 @@ object MessengerEngine {
                 context = appCtx,
                 rawTitle = cleanTitle.ifEmpty { "Messenger" },
                 rawBody = cleanBody,
-                rawTag = tag ?: ""
+                rawTag = tag ?: cleanTitle
+            )
+        }
+
+        @Keep
+        @JavascriptInterface
+        fun onDomMessageDetected(sender: String?, preview: String?, threadKey: String?) {
+            val cleanSender = (sender ?: "").trim()
+            val cleanPreview = (preview ?: "").trim()
+            if (cleanSender.isEmpty() && cleanPreview.isEmpty()) return
+
+            android.util.Log.i(TAG, "DOM live message detected from=${cleanSender.take(30)}")
+            if (isUserVisible) return
+
+            lastPrimaryNotifRealtimeMs = SystemClock.elapsedRealtime()
+            MessengerNotificationHelper.notifyIncomingMessage(
+                context = appCtx,
+                rawTitle = cleanSender.ifEmpty { "Messenger" },
+                rawBody = cleanPreview,
+                rawTag = if (!threadKey.isNullOrBlank()) threadKey else cleanSender
             )
         }
 
@@ -343,14 +462,14 @@ object MessengerEngine {
         @JavascriptInterface
         fun onFallbackUnread(sender: String?, preview: String?, count: Int) {
             if (isUserVisible) return
-            val elapsedSincePrimary = SystemClock.elapsedRealtime() - lastWebNotifRealtimeMs
-            if (elapsedSincePrimary < 4_500L) return
+            val elapsedSincePrimary = SystemClock.elapsedRealtime() - lastPrimaryNotifRealtimeMs
+            if (elapsedSincePrimary < 6_000L) return
 
             val cleanSender = (sender ?: "").trim().ifEmpty { "Messenger" }
             val cleanPreview = (preview ?: "").trim().ifEmpty {
                 if (count > 1) "Vous avez $count messages non lus" else "Vous avez un nouveau message"
             }
-            android.util.Log.i(TAG, "Fallback notification from=${cleanSender.take(30)} count=$count")
+            android.util.Log.i(TAG, "Title fallback notification from=${cleanSender.take(30)} count=$count")
             MessengerNotificationHelper.notifyIncomingMessage(
                 context = appCtx,
                 rawTitle = cleanSender,
@@ -511,25 +630,25 @@ object MessengerEngine {
             super.onPageStarted(view, url, favicon)
             currentUrl = url
             hadMainFrameError = false
-            injectRuntimeRuntimeHooks(view)
+            injectRuntimeHooks(view)
             hostCallbacks?.onMessengerPageStarted(url)
         }
 
         override fun onPageFinished(view: WebView, url: String) {
             super.onPageFinished(view, url)
             currentUrl = url
-            injectRuntimeRuntimeHooks(view)
+            injectRuntimeHooks(view)
             CookieManager.getInstance().flush()
             hostCallbacks?.onMessengerPageFinished(url)
 
-            if (!baselineReady && url != "about:blank") {
+            if (!titleBaselineReady && url != "about:blank") {
                 mainHandler.postDelayed({
                     val title = view.title ?: ""
                     val m = UNREAD_COUNT_REGEX.find(title)
                     if (m != null) {
                         lastUnreadCount = m.groupValues[1].toIntOrNull() ?: 0
                     }
-                    baselineReady = true
+                    titleBaselineReady = true
                 }, 6_000L)
             }
         }
@@ -541,6 +660,12 @@ object MessengerEngine {
                 android.util.Log.w(TAG, "Main frame error code=${error.errorCode} desc=${error.description}")
                 hostCallbacks?.onMessengerMainFrameError()
             }
+        }
+
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            android.util.Log.w(TAG, "Messenger WebView render process gone (didCrash=${detail.didCrash()}), recreating...")
+            mainHandler.post { recreateAfterRendererGone() }
+            return true
         }
     }
 
@@ -557,7 +682,6 @@ object MessengerEngine {
         }
 
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-            // Pas de vidéo plein écran sur Messenger/Facebook
             callback.onCustomViewHidden()
         }
 
@@ -588,7 +712,7 @@ object MessengerEngine {
         val countMatch = UNREAD_COUNT_REGEX.find(newTitle)
         if (countMatch != null) {
             val count = countMatch.groupValues[1].toIntOrNull() ?: 0
-            if (!baselineReady) {
+            if (!titleBaselineReady) {
                 lastUnreadCount = count
                 return
             }
@@ -608,12 +732,11 @@ object MessengerEngine {
             return
         }
 
-        // Titre clignotant type "Jean Dupont vous a envoyé un message"
         val low = newTitle.lowercase()
         val looksLikeFlashNotification =
             (low.contains("envoyé") || low.contains("sent") || low.contains("message")) &&
             !low.contains("connecter") && !low.contains("log in")
-        if (baselineReady && looksLikeFlashNotification && newTitle != lastFlashTitle && !isUserVisible) {
+        if (titleBaselineReady && looksLikeFlashNotification && newTitle != lastFlashTitle && !isUserVisible) {
             lastFlashTitle = newTitle
             scheduleFallbackUnreadExtraction(view, maxOf(1, lastUnreadCount), fallbackHint = newTitle)
         }
@@ -622,7 +745,7 @@ object MessengerEngine {
     private fun scheduleFallbackUnreadExtraction(view: WebView, count: Int, fallbackHint: String) {
         mainHandler.postDelayed({
             if (isUserVisible) return@postDelayed
-            if ((SystemClock.elapsedRealtime() - lastWebNotifRealtimeMs) < 4_500L) return@postDelayed
+            if ((SystemClock.elapsedRealtime() - lastPrimaryNotifRealtimeMs) < 6_000L) return@postDelayed
             val escapedHint = fallbackHint.replace("\\", "\\\\").replace("'", "\\'")
             view.evaluateJavascript(
                 "if (window.__ntpTriggerFallbackExtract) window.__ntpTriggerFallbackExtract($count, '$escapedHint');",
@@ -631,11 +754,11 @@ object MessengerEngine {
         }, 2_000L)
     }
 
-    private fun injectRuntimeRuntimeHooks(view: WebView) {
+    private fun injectRuntimeHooks(view: WebView) {
         val bgFlag = if (isUserVisible) "false" else "true"
         view.evaluateJavascript(DOCUMENT_START_SCRIPT, null)
         view.evaluateJavascript("window.__ntpIsBackground = $bgFlag;", null)
-        view.evaluateJavascript(DOM_MEDIA_AND_EXTRACTOR_SCRIPT, null)
+        view.evaluateJavascript(DOM_MEDIA_AND_WATCHER_SCRIPT, null)
     }
 
     private val DOCUMENT_START_SCRIPT = """
@@ -647,7 +770,7 @@ object MessengerEngine {
                 if (!window.__ntpDocStartInstalled) {
                     window.__ntpDocStartInstalled = true;
 
-                    // 1. Forcer hasFocus() = false en arrière-plan pour que Messenger émette toujours les notifications
+                    // 1. Forcer hasFocus() = false en arrière-plan pour que Messenger émette ses notifications
                     if (window.Document && Document.prototype && Document.prototype.hasFocus) {
                         var origHasFocus = Document.prototype.hasFocus;
                         Document.prototype.hasFocus = function() {
@@ -759,10 +882,9 @@ object MessengerEngine {
         })();
     """.trimIndent()
 
-    private val DOM_MEDIA_AND_EXTRACTOR_SCRIPT = """
+    private val DOM_MEDIA_AND_WATCHER_SCRIPT = """
         (function() {
             try {
-                // Thème sombre barre système
                 var meta = document.querySelector('meta[name="theme-color"]');
                 if (!meta && document.head) {
                     meta = document.createElement('meta');
@@ -801,6 +923,11 @@ object MessengerEngine {
                 if (!window.__ntpDomSanitizerInstalled) {
                     window.__ntpDomSanitizerInstalled = true;
                     var BLANK_IMG = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+                    // État du détecteur temps réel sur la liste des conversations
+                    window.__ntpThreadMap = {};
+                    window.__ntpBaselineReady = false;
+                    window.__ntpFirstThreadSeenAt = 0;
 
                     function isExemptImage(el) {
                         var src = (el.getAttribute('src') || el.currentSrc || '').toLowerCase();
@@ -868,48 +995,153 @@ object MessengerEngine {
                         }
                     }
 
+                    function cleanSnippet(raw) {
+                        if (!raw) return '';
+                        var s = raw.replace(/\s+/g, ' ').trim();
+                        // Retirer les suffixes d'horodatage dynamiques ("· 1 min", "· 2 h", etc.)
+                        var dotIdx = s.indexOf('·');
+                        if (dotIdx !== -1) {
+                            s = s.substring(0, dotIdx).trim();
+                        }
+                        return s;
+                    }
+
+                    function isNoiseToken(text) {
+                        var t = text.toLowerCase().trim();
+                        if (!t || t === '·' || t === '•') return true;
+                        if (/^\d+\s*(s|sec|min|m|h|j|d|sem|w|ans|y)$/i.test(t)) return true;
+                        if (t === 'non lu' || t === 'unread' || t === 'en ligne' || t === 'active now' ||
+                            t === 'actif' || t === 'active' || t === "à l'instant" || t === 'just now' ||
+                            t === 'maintenant' || t === 'hier' || t === 'yesterday') {
+                            return true;
+                        }
+                        return false;
+                    }
+
+                    function isSelfMessage(preview) {
+                        var low = preview.toLowerCase().trim();
+                        return low.indexOf('vous :') === 0 ||
+                               low.indexOf('vous:') === 0 ||
+                               low.indexOf('you:') === 0 ||
+                               low.indexOf('you :') === 0 ||
+                               low.indexOf('vous avez envoyé') === 0 ||
+                               low.indexOf('you sent') === 0;
+                    }
+
+                    function parseThreadRow(row) {
+                        var href = (row.getAttribute('href') || '').split('?')[0];
+                        if (!href) return null;
+
+                        var spans = row.querySelectorAll('span[dir="auto"]');
+                        var texts = [];
+                        var previewEl = null;
+                        for (var i = 0; i < spans.length; i++) {
+                            var sp = spans[i];
+                            if (sp.querySelector('span[dir="auto"]')) continue;
+                            var cleaned = cleanSnippet(sp.textContent || '');
+                            if (!cleaned || isNoiseToken(cleaned)) continue;
+                            if (texts.length === 0 || texts[texts.length - 1] !== cleaned) {
+                                texts.push(cleaned);
+                                if (texts.length === 2) previewEl = sp;
+                            }
+                            if (texts.length >= 2) break;
+                        }
+                        if (texts.length < 2) return null;
+
+                        var hasUnreadBadge = !!row.querySelector(
+                            '[aria-label*="Non lu" i], [aria-label*="Unread" i], [aria-label*="Marquer comme lu" i], [aria-label*="Mark as read" i]'
+                        );
+                        var isBold = false;
+                        if (previewEl) {
+                            try {
+                                var fw = window.getComputedStyle(previewEl).fontWeight || '';
+                                isBold = (fw === 'bold' || parseInt(fw, 10) >= 600);
+                            } catch (e) {}
+                        }
+                        return {
+                            href: href,
+                            sender: texts[0],
+                            preview: texts[1],
+                            unread: hasUnreadBadge || isBold
+                        };
+                    }
+
+                    // Détecteur temps réel indépendant du toggle Notifications Desktop de Messenger
+                    window.__ntpScanUnread = function() {
+                        try {
+                            var links = document.querySelectorAll('a[href*="/t/"]');
+                            if (!links || links.length === 0) return;
+
+                            var now = Date.now();
+                            if (window.__ntpFirstThreadSeenAt === 0) {
+                                window.__ntpFirstThreadSeenAt = now;
+                            }
+                            if (!window.__ntpBaselineReady && (now - window.__ntpFirstThreadSeenAt) >= 4000) {
+                                window.__ntpBaselineReady = true;
+                            }
+
+                            var limit = Math.min(links.length, 20);
+                            for (var i = 0; i < limit; i++) {
+                                var info = parseThreadRow(links[i]);
+                                if (!info) continue;
+
+                                var prev = window.__ntpThreadMap[info.href];
+                                window.__ntpThreadMap[info.href] = info.preview;
+
+                                // Pendant la capture de baseline ou si l'utilisateur regarde déjà Messenger :
+                                // on met simplement à jour la map silencieusement sans notifier.
+                                if (!window.__ntpBaselineReady || !window.__ntpIsBackground) {
+                                    continue;
+                                }
+                                if (isSelfMessage(info.preview)) {
+                                    continue;
+                                }
+
+                                var previewChanged = (typeof prev === 'string' && prev !== info.preview);
+                                var brandNewUnread = (typeof prev === 'undefined' && info.unread && i < 5);
+
+                                if (previewChanged || brandNewUnread) {
+                                    if (window.AndroidMessengerBridge && typeof window.AndroidMessengerBridge.onDomMessageDetected === 'function') {
+                                        window.AndroidMessengerBridge.onDomMessageDetected(info.sender, info.preview, info.href);
+                                    }
+                                }
+                            }
+                        } catch (e) {}
+                    };
+
                     var scheduled = false;
-                    function scheduleNeutralize() {
+                    function scheduleUpdate() {
                         if (scheduled) return;
                         scheduled = true;
                         setTimeout(function() {
                             scheduled = false;
                             neutralizeMedia();
-                        }, 60);
+                            window.__ntpScanUnread();
+                        }, 120);
                     }
 
                     neutralizeMedia();
-                    var observer = new MutationObserver(scheduleNeutralize);
+                    window.__ntpScanUnread();
+                    var observer = new MutationObserver(scheduleUpdate);
                     if (document.documentElement) {
-                        observer.observe(document.documentElement, { childList: true, subtree: true });
+                        observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
                     }
-                    setInterval(neutralizeMedia, 500);
+                    setInterval(neutralizeMedia, 1000);
+                    setInterval(function() { window.__ntpScanUnread(); }, 5000);
 
-                    // Extracteur DOM de secours si window.Notification n'a pas été émis par Messenger
+                    // Extracteur DOM de secours déclenché par changement de titre
                     window.__ntpTriggerFallbackExtract = function(count, hint) {
                         try {
                             var sender = '';
                             var preview = '';
-                            var links = document.querySelectorAll('a[href*="/t/"], a[href*="/e2ee/t/"], [role="row"]');
+                            var links = document.querySelectorAll('a[href*="/t/"]');
                             for (var i = 0; i < links.length && i < 15; i++) {
-                                var row = links[i];
-                                var hasUnreadBadge = row.querySelector('[aria-label*="Non lu" i], [aria-label*="Unread" i], [aria-label*="non lu" i]');
-                                var spans = row.querySelectorAll('span[dir="auto"]');
-                                if (spans.length >= 2) {
-                                    var candSender = (spans[0].textContent || '').trim();
-                                    var candMsg = (spans[1].textContent || '').trim();
-                                    var lowMsg = candMsg.toLowerCase();
-                                    if (!candSender || !candMsg) continue;
-                                    if (lowMsg.indexOf('vous :') === 0 || lowMsg.indexOf('vous:') === 0 || lowMsg.indexOf('you:') === 0) continue;
-
-                                    var fw = '';
-                                    try { fw = window.getComputedStyle(spans[1]).fontWeight || ''; } catch (e) {}
-                                    var isBold = (fw === 'bold' || fw === '600' || fw === '700' || fw === '800');
-                                    if (hasUnreadBadge || isBold) {
-                                        sender = candSender;
-                                        preview = candMsg;
-                                        break;
-                                    }
+                                var info = parseThreadRow(links[i]);
+                                if (!info || isSelfMessage(info.preview)) continue;
+                                if (info.unread) {
+                                    sender = info.sender;
+                                    preview = info.preview;
+                                    break;
                                 }
                             }
                             if (!sender && hint) {

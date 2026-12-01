@@ -18,7 +18,8 @@ class MessengerNotificationService : Service() {
 
     companion object {
         private const val TAG = "NTP_SVC"
-        private const val HEALTH_CHECK_INTERVAL_MS = 10 * 60 * 1000L // 10 minutes
+        // Heartbeat toutes les 60 s : maintient le scan DOM & vérifie la connexion en arrière-plan
+        private const val HEARTBEAT_INTERVAL_MS = 60 * 1000L
 
         fun start(context: Context) {
             try {
@@ -31,12 +32,14 @@ class MessengerNotificationService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private var offscreenHost: OffscreenWebViewHost? = null
     private var networkCallbackRegistered = false
 
-    private val healthCheckRunnable = object : Runnable {
+    private val heartbeatRunnable = object : Runnable {
         override fun run() {
-            MessengerEngine.checkHealthAndReconnect(applicationContext, forceReloadIfError = true)
-            handler.postDelayed(this, HEALTH_CHECK_INTERVAL_MS)
+            ensureOffscreenHostRunning()
+            MessengerEngine.pokeBackgroundHeartbeat(applicationContext, forceReloadIfError = true)
+            handler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
         }
     }
 
@@ -44,7 +47,8 @@ class MessengerNotificationService : Service() {
         override fun onAvailable(network: Network) {
             super.onAvailable(network)
             handler.postDelayed({
-                MessengerEngine.checkHealthAndReconnect(applicationContext, forceReloadIfError = true)
+                ensureOffscreenHostRunning()
+                MessengerEngine.pokeBackgroundHeartbeat(applicationContext, forceReloadIfError = true)
             }, 1_500L)
         }
     }
@@ -52,13 +56,15 @@ class MessengerNotificationService : Service() {
     override fun onCreate() {
         super.onCreate()
         promoteToForeground()
+        ensureOffscreenHostRunning()
         MessengerEngine.ensureInitialized(applicationContext)
         registerNetworkWatcher()
-        handler.postDelayed(healthCheckRunnable, HEALTH_CHECK_INTERVAL_MS)
+        handler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground()
+        ensureOffscreenHostRunning()
 
         when (intent?.action) {
             MessengerNotificationHelper.ACTION_DISMISS_SENDER -> {
@@ -74,6 +80,14 @@ class MessengerNotificationService : Service() {
         }
 
         return START_STICKY
+    }
+
+    private fun ensureOffscreenHostRunning() {
+        if (offscreenHost?.container != null) return
+        val host = offscreenHost ?: OffscreenWebViewHost(this).also { offscreenHost = it }
+        if (host.start()) {
+            MessengerEngine.setOffscreenHost(host.container, host.hostContext)
+        }
     }
 
     private fun promoteToForeground() {
@@ -114,7 +128,7 @@ class MessengerNotificationService : Service() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(healthCheckRunnable)
+        handler.removeCallbacks(heartbeatRunnable)
         if (networkCallbackRegistered) {
             try {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -122,6 +136,9 @@ class MessengerNotificationService : Service() {
             } catch (_: Exception) {}
             networkCallbackRegistered = false
         }
+        MessengerEngine.setOffscreenHost(null, null)
+        offscreenHost?.stop()
+        offscreenHost = null
         super.onDestroy()
     }
 

@@ -15,6 +15,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -264,6 +266,7 @@ class MainActivity : AppCompatActivity() {
         setupWebView()
         setupScrollableMenu()
         requestNotificationPermission()
+        requestBatteryOptimizationExemption()
         registerDownloadReceiver()
         MessengerNotificationService.start(this)
 
@@ -436,7 +439,7 @@ class MainActivity : AppCompatActivity() {
         if (isShowingMessenger) {
             isShowingMessenger = false
             MessengerEngine.setUserVisible(false)
-            MessengerEngine.detachFromContainer(webViewContainer)
+            MessengerEngine.moveToOffscreenHost(webViewContainer)
         }
         webView.visibility = View.VISIBLE
         if (isActivityResumed) {
@@ -1431,11 +1434,48 @@ class MainActivity : AppCompatActivity() {
 
     // ─── Lifecycle ───────────────────────────────────────────────────────
 
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                val prefs = getSharedPreferences("NoTubePrefs", Context.MODE_PRIVATE)
+                if (!prefs.getBoolean("battery_opt_prompted", false)) {
+                    prefs.edit().putBoolean("battery_opt_prompted", true).apply()
+                    val intent = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG_NAV, "Battery optimization prompt skipped: ${e.message}")
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (isShowingMessenger) {
+            MessengerEngine.attachToActivity(
+                activity = this,
+                container = webViewContainer,
+                callbacks = messengerHostCallbacks
+            )
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
         MessengerNotificationService.start(this)
         if (isShowingMessenger) {
+            MessengerEngine.attachToActivity(
+                activity = this,
+                container = webViewContainer,
+                callbacks = messengerHostCallbacks
+            )
             MessengerEngine.setUserVisible(true)
         } else {
             webView.onResume()
@@ -1448,6 +1488,15 @@ class MainActivity : AppCompatActivity() {
         MessengerEngine.setUserVisible(false)
         if (!isShowingMessenger) {
             webView.onPause()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isShowingMessenger) {
+            // Transfère immédiatement Messenger sur le VirtualDisplay hors-écran
+            // pour que Chromium continue de recevoir les messages écran éteint / app en arrière-plan.
+            MessengerEngine.moveToOffscreenHost(webViewContainer)
         }
     }
 

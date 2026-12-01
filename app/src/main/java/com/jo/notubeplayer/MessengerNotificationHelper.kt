@@ -26,14 +26,13 @@ object MessengerNotificationHelper {
     const val ACTION_REFRESH_MESSENGER = "com.jo.notubeplayer.ACTION_REFRESH_MESSENGER"
     const val EXTRA_SENDER_KEY = "sender_key"
 
-    private const val DEDUP_WINDOW_MS = 4_000L
+    private const val DEDUP_WINDOW_MS = 10_000L
     private const val MAX_LINES_PER_SENDER = 6
 
     private val lock = Any()
     private val unreadBySender = LinkedHashMap<String, MutableList<String>>()
+    private val recentSignatures = LinkedHashMap<String, Long>()
     private val activeNotifIds = HashSet<Int>()
-    private var lastSignature: String = ""
-    private var lastSignatureTimeMs: Long = 0L
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -125,17 +124,30 @@ object MessengerNotificationHelper {
         }
 
         val senderKey = (if (rawTag.isNotBlank()) rawTag.trim() else cleanTitle).lowercase()
-        val signature = "$senderKey|$cleanTitle|$cleanBody"
+        val normTitle = cleanTitle.lowercase()
+        val normBody = cleanBody.lowercase()
+        val contentSig = "$normTitle|$normBody"
+        val bodySig = "body|$normBody"
         val now = SystemClock.elapsedRealtime()
 
         val linesSnapshot: List<String>
         val notifId: Int
         synchronized(lock) {
-            if (signature == lastSignature && (now - lastSignatureTimeMs) < DEDUP_WINDOW_MS) {
+            val iter = recentSignatures.entries.iterator()
+            while (iter.hasNext()) {
+                if (now - iter.next().value >= DEDUP_WINDOW_MS) {
+                    iter.remove()
+                }
+            }
+            if (recentSignatures.containsKey(contentSig) ||
+                (normBody.length >= 4 && recentSignatures.containsKey(bodySig))
+            ) {
                 return
             }
-            lastSignature = signature
-            lastSignatureTimeMs = now
+            recentSignatures[contentSig] = now
+            if (normBody.length >= 4) {
+                recentSignatures[bodySig] = now
+            }
 
             val list = unreadBySender.getOrPut(senderKey) { mutableListOf() }
             if (list.lastOrNull() != cleanBody) {
