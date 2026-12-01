@@ -25,23 +25,6 @@
         app:backgroundTint="@color/primary"
         app:fabSize="mini" />
 
-    <TextView
-        android:id="@+id/timerIndicator"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_alignParentTop="true"
-        android:layout_centerHorizontal="true"
-        android:layout_marginTop="32dp"
-        android:background="@drawable/progress_gradient"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="8dp"
-        android:text="03:00"
-        android:textColor="@color/white"
-        android:textSize="14sp"
-        android:textStyle="bold"
-        android:visibility="gone"
-        android:elevation="4dp" />
-
     <FrameLayout
         android:id="@+id/progressContainer"
         android:layout_width="match_parent"
