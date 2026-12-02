@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -27,6 +28,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.util.UUID
 
@@ -127,15 +130,12 @@ class MainActivity : AppCompatActivity() {
             "hypno",
             "hypnosis",
             "hypnotic",
-            "trance",
             "mindbreak",
             "mindcontrol",
             "brainwash",
             "bimbo",
             "bimbofication",
             "fetish",
-            "kink",
-            "erotic",
             "erotica",
             "hentai",
             "camgirl",
@@ -143,9 +143,16 @@ class MainActivity : AppCompatActivity() {
             "onlyfans",
             "fansly",
             "patreon",
-            "throne",
             "subscribestar",
             "loyalfans"
+        )
+
+        // Mots courts nécessitant une frontière de mot pour éviter les faux positifs (ex: "entrance", "outrance", "sclerotic", "enthrone")
+        private val BOUNDARY_BLOCKED_KEYWORDS = listOf(
+            "trance" to Regex("(?<![a-z])trance(?![a-z])"),
+            "kink" to Regex("(?<![a-z])kink(?:y|s|ster)?(?![a-z])"),
+            "erotic" to Regex("(?<![a-z])erotic(?:a|s)?(?![a-z])"),
+            "throne" to Regex("(?<![a-z])throne(?![a-z])")
         )
 
         // 1x1 transparent PNG bytes pour remplacer les images bloquées sans casser la page
@@ -403,7 +410,9 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView(wv: WebView, tab: Tab) {
-        wv.setBackgroundColor(ContextCompat.getColor(this, R.color.background))
+        // Fond blanc standard navigateur : les sites en mode clair (sans background-color explicite sur body)
+        // gardent un texte noir parfaitement lisible, et les sites en mode sombre peignent leur propre fond.
+        wv.setBackgroundColor(Color.WHITE)
 
         wv.settings.apply {
             javaScriptEnabled = true
@@ -417,12 +426,16 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             cacheMode = WebSettings.LOAD_DEFAULT
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
 
             val currentAgent = userAgentString ?: ""
             userAgentString = currentAgent.replace("; wv", "")
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, false)
         }
 
         CookieManager.getInstance().apply {
@@ -526,9 +539,16 @@ class MainActivity : AppCompatActivity() {
                     return super.shouldInterceptRequest(view, request)
                 }
 
-                // 3. Bloquer toutes les images (remplacer par un PNG transparent 1x1 sans casser la mise en page)
+                // 3. Bloquer les images matricielles (photos/GIFs) tout en laissant passer les icônes vectorielles (.svg/.ico)
                 if (isImageResource(url, request)) {
-                    return WebResourceResponse("image/png", "UTF-8", ByteArrayInputStream(EMPTY_1X1_PNG))
+                    return WebResourceResponse(
+                        "image/png",
+                        "UTF-8",
+                        200,
+                        "OK",
+                        mapOf("Access-Control-Allow-Origin" to "*"),
+                        ByteArrayInputStream(EMPTY_1X1_PNG)
+                    )
                 }
 
                 // 4. Bloquer les médias audio et vidéo
@@ -573,16 +593,111 @@ class MainActivity : AppCompatActivity() {
                     hideProgress()
                 }
 
-                // Neutralisation dynamique complète des médias (vidéo, audio, images) côté DOM
+                // Neutralisation dynamique des médias (vidéo, audio, images matricielles)
+                // tout en préservant les icônes vectorielles (.svg/.ico), les dégradés CSS et la lisibilité du texte
                 view.evaluateJavascript(
                     """
                     (function() {
                         try {
-                            var style = document.createElement('style');
-                            style.textContent = 'video, audio, object[type*="video"], embed[type*="video"] { display: none !important; visibility: hidden !important; width: 0 !important; height: 0 !important; pointer-events: none !important; } ' +
-                                'img:not([class*="captcha" i]):not([id*="captcha" i]):not([alt*="captcha" i]), picture { opacity: 0 !important; } ' +
-                                '[style*="background-image"]:not([class*="captcha" i]):not([id*="captcha" i]) { background-image: none !important; }';
-                            (document.head || document.documentElement).appendChild(style);
+                            if (!document.getElementById('lt-media-shield')) {
+                                var style = document.createElement('style');
+                                style.id = 'lt-media-shield';
+                                style.textContent =
+                                    'video, audio, object[type*="video"], embed[type*="video"] { display: none !important; visibility: hidden !important; width: 0 !important; height: 0 !important; pointer-events: none !important; } ' +
+                                    'svg image:not([href^="data:image/svg" i]):not([href$=".svg" i]) { display: none !important; } ' +
+                                    'img:not([class*="captcha" i]):not([id*="captcha" i]):not([alt*="captcha" i]):not([src*="captcha" i]):not([src$=".svg" i]):not([src*=".svg?" i]):not([src*=".svg#" i]):not([src^="data:image/svg+xml" i]):not([src$=".ico" i]):not([src*=".ico?" i]):not([data-lt-allow="1"]) { opacity: 0 !important; } ' +
+                                    '[style*="data:image/" i]:not([style*="data:image/svg" i]):not([class*="captcha" i]):not([id*="captcha" i]) { background-image: none !important; }';
+                                (document.head || document.documentElement).appendChild(style);
+                            }
+
+                            function isCaptchaEl(el) {
+                                var s = ((el.className && typeof el.className === 'string' ? el.className : '') + ' ' +
+                                    (el.id || '') + ' ' +
+                                    (el.getAttribute && (el.getAttribute('alt') || '') || '') + ' ' +
+                                    (el.getAttribute && (el.getAttribute('src') || '') || '')).toLowerCase();
+                                return s.indexOf('captcha') !== -1;
+                            }
+
+                            function isAllowedUrl(u) {
+                                var s = (u || '').trim().toLowerCase();
+                                return s.indexOf('data:image/svg+xml') === 0 ||
+                                    /\.svgz?(?:\?|#|$)/.test(s) ||
+                                    /\.ico(?:\?|#|$)/.test(s) ||
+                                    s.indexOf('captcha') !== -1;
+                            }
+
+                            function parseColor(str) {
+                                if (!str) return null;
+                                var m = str.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+                                if (!m) return null;
+                                return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : parseFloat(m[4]) };
+                            }
+
+                            function lum(c) {
+                                return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255;
+                            }
+
+                            function effectiveBgLum(el) {
+                                var cur = el;
+                                while (cur && cur.nodeType === 1) {
+                                    var c = parseColor(getComputedStyle(cur).backgroundColor);
+                                    if (c && c.a > 0.35) return lum(c);
+                                    cur = cur.parentElement;
+                                }
+                                return 1.0;
+                            }
+
+                            function hasInvisibleLightText(box) {
+                                var list = [box];
+                                var desc = box.querySelectorAll('h1,h2,h3,h4,h5,p,span,a,li,strong,div');
+                                for (var k = 0; k < desc.length && list.length < 30; k++) list.push(desc[k]);
+                                var checked = 0;
+                                for (var i = 0; i < list.length && checked < 20; i++) {
+                                    var n = list[i];
+                                    var hasDirectText = false;
+                                    for (var j = 0; j < n.childNodes.length; j++) {
+                                        if (n.childNodes[j].nodeType === 3 && n.childNodes[j].nodeValue.trim().length > 0) {
+                                            hasDirectText = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!hasDirectText) continue;
+                                    var r = n.getBoundingClientRect();
+                                    if (r.width < 4 || r.height < 4) continue;
+                                    checked++;
+                                    var ns = getComputedStyle(n);
+                                    if (ns.visibility === 'hidden' || parseFloat(ns.opacity) < 0.2) continue;
+                                    var nc = parseColor(ns.color);
+                                    if (nc && nc.a > 0.5 && lum(nc) > 0.78 && effectiveBgLum(n) > 0.72) {
+                                        return true;
+                                    }
+                                }
+                                return false;
+                            }
+
+                            function rescueContainer(box) {
+                                if (!box || box.nodeType !== 1 || box.hasAttribute('data-lt-rescued')) return;
+                                if (box === document.body || box === document.documentElement) return;
+                                var cs = getComputedStyle(box);
+                                var ownBg = parseColor(cs.backgroundColor);
+                                if (ownBg && ownBg.a > 0.5 && lum(ownBg) <= 0.72) return;
+                                if (effectiveBgLum(box) <= 0.72) return;
+                                if (hasInvisibleLightText(box)) {
+                                    box.style.setProperty('background-color', '#1e293b', 'important');
+                                    box.setAttribute('data-lt-rescued', '1');
+                                }
+                            }
+
+                            function hasRasterBgUrl(bgVal) {
+                                if (!bgVal || bgVal.indexOf('url(') === -1) return false;
+                                var found = false;
+                                bgVal.replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi, function(m, d, s, u) {
+                                    if (!isAllowedUrl(d || s || u || '')) found = true;
+                                    return m;
+                                });
+                                return found;
+                            }
+
                             function neutralize() {
                                 document.querySelectorAll('video, audio').forEach(function(v) {
                                     try {
@@ -592,10 +707,73 @@ class MainActivity : AppCompatActivity() {
                                         v.load();
                                     } catch(e) {}
                                 });
+
+                                document.querySelectorAll('img').forEach(function(img) {
+                                    try {
+                                        if (isCaptchaEl(img)) {
+                                            img.setAttribute('data-lt-allow', '1');
+                                            return;
+                                        }
+                                        var src = img.currentSrc || img.getAttribute('src') || '';
+                                        if (isAllowedUrl(src)) {
+                                            img.setAttribute('data-lt-allow', '1');
+                                            return;
+                                        }
+                                        img.removeAttribute('data-lt-allow');
+                                        var cs = getComputedStyle(img);
+                                        if (cs.position === 'absolute' || cs.position === 'fixed') {
+                                            var r = img.getBoundingClientRect();
+                                            if (r.width >= 120 && r.height >= 60 && img.parentElement) {
+                                                rescueContainer(img.parentElement);
+                                            }
+                                        }
+                                    } catch(e) {}
+                                });
+
+                                document.querySelectorAll('[style*="background"]').forEach(function(el) {
+                                    try {
+                                        if (isCaptchaEl(el)) return;
+                                        var bg = el.style && el.style.backgroundImage;
+                                        if (!bg || bg.indexOf('url(') === -1) return;
+                                        var stripped = false;
+                                        var next = bg.replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi, function(m, d, s, u) {
+                                            if (isAllowedUrl(d || s || u || '')) return m;
+                                            stripped = true;
+                                            return 'none';
+                                        });
+                                        if (stripped) {
+                                            el.style.setProperty('background-image', next, 'important');
+                                            el.setAttribute('data-lt-stripped-bg', '1');
+                                            rescueContainer(el);
+                                        }
+                                    } catch(e) {}
+                                });
+
+                                document.querySelectorAll('header, section, [class*="hero" i], [class*="banner" i], [class*="cover" i], [data-lt-stripped-bg]').forEach(function(el) {
+                                    try {
+                                        if (el.hasAttribute('data-lt-rescued')) return;
+                                        if (el.hasAttribute('data-lt-stripped-bg') || hasRasterBgUrl(getComputedStyle(el).backgroundImage)) {
+                                            rescueContainer(el);
+                                        }
+                                    } catch(e) {}
+                                });
                             }
+
+                            window.__ltNeutralize = neutralize;
                             neutralize();
-                            var observer = new MutationObserver(neutralize);
-                            observer.observe(document.documentElement, { childList: true, subtree: true });
+
+                            if (!window.__ltShieldObserved) {
+                                window.__ltShieldObserved = true;
+                                var timer = null;
+                                var observer = new MutationObserver(function() {
+                                    if (timer) return;
+                                    timer = setTimeout(function() {
+                                        timer = null;
+                                        neutralize();
+                                    }, 150);
+                                });
+                                observer.observe(document.documentElement, { childList: true, subtree: true });
+                            }
                         } catch(e) {}
                     })();
                     """.trimIndent(),
@@ -818,6 +996,11 @@ class MainActivity : AppCompatActivity() {
                 return Pair(true, "Contenu bloqué (mot-clé '$kw')")
             }
         }
+        for ((kw, regex) in BOUNDARY_BLOCKED_KEYWORDS) {
+            if (regex.containsMatchIn(fullTarget)) {
+                return Pair(true, "Contenu bloqué (mot-clé '$kw')")
+            }
+        }
 
         return Pair(false, "")
     }
@@ -869,43 +1052,78 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
+    private fun isSvgOrIconResource(path: String, accept: String): Boolean {
+        if (path.endsWith(".svg") || path.endsWith(".svgz") || path.endsWith(".ico")) {
+            return true
+        }
+        if (accept == "image/svg+xml" || accept.startsWith("image/svg+xml")) {
+            return true
+        }
+        return false
+    }
+
     private fun isImageResource(url: String, request: WebResourceRequest): Boolean {
         if (request.isForMainFrame) return false
 
         val headers = request.requestHeaders ?: emptyMap()
-
-        // 1. Headers Sec-Fetch-Dest
         val secFetchDest = (headers["Sec-Fetch-Dest"] ?: headers["sec-fetch-dest"] ?: "").lowercase()
-        if (secFetchDest == "image") return true
-
-        // 2. Header Accept
         val accept = (headers["Accept"] ?: headers["accept"] ?: "").lowercase()
-        if (accept.startsWith("image/") || (accept.contains("image/") && !accept.contains("text/html"))) {
-            return true
+        val uri = try { Uri.parse(url) } catch (_: Exception) { null }
+        val host = uri?.host?.lowercase() ?: ""
+        val path = uri?.path?.lowercase() ?: ""
+
+        // 1. Ne jamais bloquer les ressources non-images (JS, CSS, polices, documents, iframes, workers)
+        val nonImageDestinations = setOf(
+            "document", "iframe", "frame", "script", "style", "font",
+            "worker", "sharedworker", "serviceworker", "manifest", "xslt", "track"
+        )
+        if (secFetchDest in nonImageDestinations) {
+            return false
         }
 
-        // Si c'est un script, une feuille de style ou un fichier de police/JSON, ne pas bloquer comme image
-        val path = try { Uri.parse(url).path?.lowercase() ?: "" } catch (_: Exception) { "" }
-        val nonImageExtensions = listOf(".js", ".css", ".json", ".woff", ".woff2", ".ttf", ".otf", ".map")
+        val nonImageExtensions = listOf(
+            ".js", ".mjs", ".cjs", ".css", ".json", ".woff", ".woff2", ".ttf",
+            ".otf", ".eot", ".map", ".wasm", ".xml", ".txt", ".html", ".htm"
+        )
         if (nonImageExtensions.any { path.endsWith(it) }) {
             return false
         }
 
-        // 3. Host / CDN d'images connus
-        val host = try { Uri.parse(url).host?.lowercase() ?: "" } catch (_: Exception) { "" }
-        if (host.contains("licdn.com") || host.contains("fetimg.com") || host.contains("pinimg.com") ||
-            host.contains("imgur.com") || host.contains("twimg.com") || host.contains("gravatar.com") ||
+        if (accept.startsWith("text/css") ||
+            accept.contains("application/json") ||
+            accept.contains("text/javascript") ||
+            accept.contains("application/javascript")
+        ) {
+            return false
+        }
+
+        // 2. Autoriser les icônes vectorielles (.svg/.svgz) et favicons (.ico) pour garder l'UI propre et lisible
+        if (isSvgOrIconResource(path, accept)) {
+            return false
+        }
+
+        // 3. Headers explicites d'image (matricielle)
+        if (secFetchDest == "image") return true
+
+        if (accept.startsWith("image/") || (accept.contains("image/") && !accept.contains("text/html"))) {
+            return true
+        }
+
+        // 4. CDN photos connus (sans bloquer les CDN JS/CSS comme static.licdn.com ni les téléchargements Drive)
+        if (host.contains("media.licdn.com") || host.contains("fetimg.com") || host.contains("pinimg.com") ||
+            host.contains("i.imgur.com") || host.contains("pbs.twimg.com") || host.contains("gravatar.com") ||
             host.contains("fbcdn.net") || host.contains("cdninstagram.com") ||
-            (host.contains("googleusercontent.com") && !url.contains("recaptcha"))
+            ((host.startsWith("lh3.") || host.startsWith("lh4.") || host.startsWith("lh5.") || host.startsWith("lh6.")) &&
+                host.endsWith("googleusercontent.com") && !url.contains("recaptcha"))
         ) {
             return true
         }
 
         val lowerUrl = url.lowercase()
 
-        // 4. Extensions d'images (à la fin du chemin ou avec paramètres de transformation)
+        // 5. Extensions d'images matricielles (photos/GIFs)
         val imageExtensions = listOf(
-            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif", ".tif", ".tiff", ".svg", ".ico"
+            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif", ".tif", ".tiff", ".heic", ".heif", ".jfif"
         )
         if (imageExtensions.any { ext ->
                 path.endsWith(ext) || lowerUrl.contains("$ext?") || lowerUrl.contains("$ext/") || lowerUrl.contains("$ext&")
@@ -913,12 +1131,15 @@ class MainActivity : AppCompatActivity() {
             return true
         }
 
-        // 5. Motifs d'URL typiques des serveurs d'images / photos CDN
-        if (path.contains("/dms/image") || path.contains("/images/") || path.contains("/img/") ||
-            path.contains("/photos/") || path.contains("/photo/") || path.contains("/avatars/") ||
-            path.contains("/avatar/") || path.contains("/profile-displayphoto") ||
-            lowerUrl.contains("format=jpg") || lowerUrl.contains("format=png") || lowerUrl.contains("format=webp")
-        ) {
+        // 6. Motifs d'URL typiques des serveurs de photos CDN (hors pages HTML)
+        if (!accept.contains("text/html") && (
+                path.contains("/dms/image") || path.contains("/images/") || path.contains("/img/") ||
+                path.contains("/photos/") || path.contains("/photo/") || path.contains("/avatars/") ||
+                path.contains("/avatar/") || path.contains("/profile-displayphoto") ||
+                lowerUrl.contains("format=jpg") || lowerUrl.contains("format=jpeg") ||
+                lowerUrl.contains("format=png") || lowerUrl.contains("format=webp") ||
+                lowerUrl.contains("format=avif") || lowerUrl.contains("format=gif")
+            )) {
             return true
         }
 
@@ -926,20 +1147,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isMediaResource(url: String, request: WebResourceRequest): Boolean {
+        if (request.isForMainFrame) return false
+
         val headers = request.requestHeaders ?: emptyMap()
         val secFetchDest = (headers["Sec-Fetch-Dest"] ?: headers["sec-fetch-dest"] ?: "").lowercase()
         if (secFetchDest == "video" || secFetchDest == "audio") return true
 
+        val nonMediaDestinations = setOf(
+            "document", "iframe", "frame", "script", "style", "font",
+            "image", "worker", "sharedworker", "serviceworker", "manifest", "xslt"
+        )
+        if (secFetchDest in nonMediaDestinations) return false
+
         val accept = (headers["Accept"] ?: headers["accept"] ?: "").lowercase()
-        if (accept.contains("video/") || accept.contains("audio/")) return true
+        if (accept.startsWith("video/") || accept.startsWith("audio/")) return true
 
         val path = try { Uri.parse(url).path?.lowercase() ?: "" } catch (_: Exception) { "" }
-        val lowerUrl = url.lowercase()
         val mediaExtensions = listOf(
             ".mp4", ".webm", ".mov", ".m4v", ".m3u8", ".ts", ".flv", ".avi", ".mkv", ".ogv",
             ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"
         )
-        return mediaExtensions.any { path.endsWith(it) || lowerUrl.contains(it) }
+        return mediaExtensions.any { path.endsWith(it) }
     }
 
     private fun showBlockedOverlay(reason: String) {
