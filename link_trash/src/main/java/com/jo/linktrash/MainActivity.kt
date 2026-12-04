@@ -14,8 +14,12 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.view.View
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.*
 import android.widget.FrameLayout
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -40,7 +44,8 @@ class MainActivity : AppCompatActivity() {
         val webView: WebView,
         var title: String = "Nouvel onglet",
         var url: String = "",
-        val parentTabId: String? = null
+        val parentTabId: String? = null,
+        var isSearchPage: Boolean = false
     )
 
     companion object {
@@ -174,6 +179,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnBack: ImageButton
     private lateinit var txtHost: TextView
     private lateinit var btnRefresh: ImageButton
+    private lateinit var btnNewTab: ImageButton
+    private lateinit var inputSearch: EditText
+    private lateinit var btnSearch: View
     private lateinit var btnClose: ImageButton
     private lateinit var tabScrollView: HorizontalScrollView
     private lateinit var tabStrip: LinearLayout
@@ -249,6 +257,9 @@ class MainActivity : AppCompatActivity() {
         btnBack = findViewById(R.id.btnBack)
         txtHost = findViewById(R.id.txtHost)
         btnRefresh = findViewById(R.id.btnRefresh)
+        btnNewTab = findViewById(R.id.btnNewTab)
+        inputSearch = findViewById(R.id.inputSearch)
+        btnSearch = findViewById(R.id.btnSearch)
         btnClose = findViewById(R.id.btnClose)
         tabScrollView = findViewById(R.id.tabScrollView)
         tabStrip = findViewById(R.id.tabStrip)
@@ -266,6 +277,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
             topBar.setPadding(
                 topBar.paddingLeft,
                 systemBars.top,
@@ -273,7 +285,7 @@ class MainActivity : AppCompatActivity() {
                 topBar.paddingBottom
             )
             topBar.layoutParams.height = resources.getDimensionPixelSize(android.R.dimen.app_icon_size) + systemBars.top
-            rootLayout.setPadding(0, 0, 0, systemBars.bottom)
+            rootLayout.setPadding(0, 0, 0, maxOf(systemBars.bottom, imeInsets.bottom))
             insets
         }
     }
@@ -310,7 +322,7 @@ class MainActivity : AppCompatActivity() {
             t.webView.visibility = if (t == tab) View.VISIBLE else View.GONE
         }
 
-        emptyState.visibility = View.GONE
+        emptyState.visibility = if (tab.isSearchPage) View.VISIBLE else View.GONE
         hideBlockedOverlay()
         errorOverlay.visibility = View.GONE
 
@@ -863,6 +875,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         wv.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            // Même politique que NoTube : aucun téléchargement de vidéo
+            if (isVideoDownload(url, contentDisposition, mimetype)) {
+                Toast.makeText(this@MainActivity, R.string.video_download_blocked, Toast.LENGTH_LONG).show()
+                return@setDownloadListener
+            }
             try {
                 val request = DownloadManager.Request(Uri.parse(url)).apply {
                     setMimeType(mimetype)
@@ -891,6 +908,22 @@ class MainActivity : AppCompatActivity() {
 
         btnRefresh.setOnClickListener {
             currentWebView?.reload()
+        }
+
+        btnNewTab.setOnClickListener {
+            openSearchTab()
+        }
+
+        btnSearch.setOnClickListener {
+            submitSearch()
+        }
+
+        inputSearch.setOnEditorActionListener { _, actionId, event ->
+            val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO || isEnter) {
+                submitSearch()
+                true
+            } else false
         }
 
         btnClose.setOnClickListener {
@@ -939,14 +972,77 @@ class MainActivity : AppCompatActivity() {
                 newTab.webView.loadUrl(targetUrl)
             } else {
                 val tab = if (tabs.isEmpty()) createNewTab().also { selectTab(it) } else activeTab!!
+                tab.isSearchPage = false
                 tab.webView.loadUrl(targetUrl)
             }
         } else {
             if (tabs.isEmpty()) {
                 hideBlockedOverlay()
-                emptyState.visibility = View.VISIBLE
-                txtHost.text = getString(R.string.app_name)
+                openSearchTab()
             }
+        }
+    }
+
+    private fun openSearchTab() {
+        val tab = createNewTab()
+        tab.isSearchPage = true
+        selectTab(tab)
+        inputSearch.setText("")
+        inputSearch.requestFocus()
+        inputSearch.post {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(inputSearch, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun submitSearch() {
+        val tab = activeTab ?: return
+        val target = buildTargetFromInput(inputSearch.text.toString()) ?: return
+
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(inputSearch.windowToken, 0)
+
+        // Même filtre que pour n'importe quel lien : sites et mots-clés bloqués restent inaccessibles
+        val (isBlocked, reason) = isUrlBlocked(target)
+        if (isBlocked) {
+            showBlockedOverlay(reason)
+            return
+        }
+
+        tab.isSearchPage = false
+        emptyState.visibility = View.GONE
+        tab.webView.visibility = View.VISIBLE
+        tab.webView.loadUrl(target)
+    }
+
+    private fun buildTargetFromInput(raw: String): String? {
+        val q = raw.trim()
+        if (q.isEmpty()) return null
+        val hasScheme = q.startsWith("http://", ignoreCase = true) || q.startsWith("https://", ignoreCase = true)
+        val looksLikeAddress = !q.contains(' ') && q.contains('.') && !q.endsWith(".")
+        return when {
+            hasScheme -> q
+            looksLikeAddress -> "https://$q"
+            else -> "https://www.google.com/search?q=${Uri.encode(q)}&safe=active"
+        }
+    }
+
+    private fun isVideoDownload(url: String, contentDisposition: String?, mimeType: String?): Boolean {
+        val mime = mimeType?.lowercase() ?: ""
+        if (mime.startsWith("video/") ||
+            mime == "application/vnd.apple.mpegurl" ||
+            mime == "application/x-mpegurl"
+        ) return true
+
+        val videoExtensions = listOf(
+            ".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".flv", ".ogv", ".wmv", ".3gp", ".m3u8"
+        )
+        val urlPath = try { Uri.parse(url).path?.lowercase() ?: "" } catch (_: Exception) { "" }
+        val disposition = contentDisposition?.lowercase() ?: ""
+        val guessedName = URLUtil.guessFileName(url, contentDisposition, mimeType).lowercase()
+        return videoExtensions.any { ext ->
+            urlPath.endsWith(ext) || guessedName.endsWith(ext) || disposition.contains("$ext\"") ||
+                disposition.contains("$ext;") || disposition.endsWith(ext)
         }
     }
 
@@ -968,10 +1064,8 @@ class MainActivity : AppCompatActivity() {
             return Pair(false, "")
         }
 
-        // 1. Moteurs de recherche (requêtes de recherche)
-        if ((host.endsWith("google.com") || host.endsWith("google.fr")) && path.startsWith("/search")) {
-            return Pair(true, "Moteur de recherche non autorisé")
-        }
+        // 1. Moteurs de recherche : Google est autorisé (recherche intégrée à l'app, filtrée par mots-clés),
+        //    les autres moteurs restent bloqués.
         if (host.endsWith("bing.com") && path.startsWith("/search")) {
             return Pair(true, "Moteur de recherche non autorisé")
         }
@@ -1228,6 +1322,14 @@ class MainActivity : AppCompatActivity() {
                     tab.webView.loadUrl(tab.url)
                 } else if (tabs.isEmpty()) {
                     emptyState.visibility = View.VISIBLE
+                }
+            }
+            emptyState.visibility == View.VISIBLE && activeTab?.isSearchPage == true -> {
+                val tab = activeTab
+                if (tabs.size > 1 && tab != null) {
+                    closeTab(tab)
+                } else {
+                    finish()
                 }
             }
             currentWebView?.canGoBack() == true -> {
