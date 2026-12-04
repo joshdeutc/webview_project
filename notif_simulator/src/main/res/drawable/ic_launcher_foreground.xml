@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Glow ring -->
+    <path
+        android:fillColor="#16213A"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2.5"
+        android:pathData="M54,22 C71.67,22 86,36.33 86,54 C86,71.67 71.67,86 54,86 C36.33,86 22,71.67 22,54 C22,36.33 36.33,22 54,22 Z" />
+
+    <!-- Bell top knob -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,31 C56.2,31 58,32.8 58,35 L50,35 C50,32.8 51.8,31 54,31 Z" />
+
+    <!-- Bell body -->
+    <path
+        android:fillColor="#6366F1"
+        android:pathData="M54,34 C44.6,34 38,40.8 38,50 L38,61 L33,66 L33,69 L75,69 L75,66 L70,61 L70,50 C70,40.8 63.4,34 54,34 Z" />
+
+    <!-- Bell clapper -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M49,71 C49.5,73.8 51.5,75.5 54,75.5 C56.5,75.5 58.5,73.8 59,71 Z" />
+
+    <!-- Chat/notification badge -->
+    <path
+        android:fillColor="#10B981"
+        android:strokeColor="#0F172A"
+        android:strokeWidth="2"
+        android:pathData="M67,33 C71.4,33 75,36.6 75,41 C75,45.4 71.4,49 67,49 C62.6,49 59,45.4 59,41 C59,36.6 62.6,33 67,33 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M63,40 h8 v2 h-8 z M66,37 h2 v8 h-2 z" />
+</vector>

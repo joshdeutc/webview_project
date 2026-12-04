@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Notif Simulator</string>
+    <string name="subtitle">Simulateur autonome de notifications (SMS, WhatsApp, Snap, Insta, Discord, Appels…) — UI &amp; ADB</string>
+    <string name="reply_label">Répondre</string>
+    <string name="reply_hint">Écrire une réponse…</string>
+    <string name="mark_read">Marquer comme lu</string>
+    <string name="like_label">J\'aime ❤️</string>
+    <string name="thumbs_up_label">👍</string>
+    <string name="answer_call">Décrocher</string>
+    <string name="decline_call">Refuser</string>
+</resources>
