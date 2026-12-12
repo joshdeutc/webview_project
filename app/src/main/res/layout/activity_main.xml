@@ -128,6 +128,15 @@
                 android:text="@string/nav_antigravity"
                 android:textColor="@color/white" />
 
+            <Button
+                android:id="@+id/btnNavAtelierNancey"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="2dp"
+                android:text="@string/nav_atelier_nancey"
+                android:textColor="@color/white" />
+
         </LinearLayout>
     </HorizontalScrollView>
 

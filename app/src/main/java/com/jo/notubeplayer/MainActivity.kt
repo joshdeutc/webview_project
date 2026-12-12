@@ -48,6 +48,7 @@ class MainActivity : AppCompatActivity() {
         private const val MESSENGER_URL = "https://www.messenger.com/"
         private const val GEMINI_URL = "https://gemini.google.com/app"
         private const val ANTIGRAVITY_URL = "https://accounts.google.com/AccountChooser?Email=joshuanancey%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fr%2F8fdefe5a-83a4-439f-9225-a025f4dcdee9-v2"
+        private const val ATELIER_NANCEY_URL = "https://ateliernancey.com/"
         private const val NOTIFICATION_PERMISSION_CODE = 1001
 
         // User-Agent Desktop requis pour Messenger Web (avec un UA mobile, messenger.com
@@ -99,7 +100,9 @@ class MainActivity : AppCompatActivity() {
             "bard.google.com",
             "deepmind.google",
             "ai.google.dev",
-            "generativeai.google"
+            "generativeai.google",
+            // Site professionnel familial (aucune restriction images/vidéos)
+            "ateliernancey.com"
         )
 
         private val CAPTCHA_DOMAINS = listOf(
@@ -148,6 +151,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnNavMessenger: Button
     private lateinit var btnNavGemini: Button
     private lateinit var btnNavAntigravity: Button
+    private lateinit var btnNavAtelierNancey: Button
 
     private var webViewBasePaddingBottom: Int = 0
     private var progressAnimator: android.animation.ValueAnimator? = null
@@ -383,6 +387,7 @@ class MainActivity : AppCompatActivity() {
         btnNavMessenger = findViewById(R.id.btnNavMessenger)
         btnNavGemini = findViewById(R.id.btnNavGemini)
         btnNavAntigravity = findViewById(R.id.btnNavAntigravity)
+        btnNavAtelierNancey = findViewById(R.id.btnNavAtelierNancey)
 
         findViewById<View>(R.id.btnGoBack).setOnClickListener {
             blockedOverlay.visibility = View.GONE
@@ -411,6 +416,7 @@ class MainActivity : AppCompatActivity() {
         btnNavMessenger.setOnClickListener { openMessengerTab() }
         btnNavGemini.setOnClickListener { openStandardTab(GEMINI_URL) }
         btnNavAntigravity.setOnClickListener { openStandardTab(ANTIGRAVITY_URL) }
+        btnNavAtelierNancey.setOnClickListener { openStandardTab(ATELIER_NANCEY_URL) }
     }
 
     private fun openMessengerTab(targetUrl: String? = null) {
@@ -690,6 +696,18 @@ class MainActivity : AppCompatActivity() {
         return lower.contains("gemini.google.com") || lower.contains("bard.google.com")
     }
 
+    /**
+     * Atelier Nancey : navigation normale sans aucune restriction (images, vidéos, scripts et médias autorisés).
+     */
+    private fun isCurrentUrlAtelierNancey(urlToCheck: String = currentMainUrl): Boolean {
+        val host = try {
+            Uri.parse(urlToCheck).host?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        return host == "ateliernancey.com" || host.endsWith(".ateliernancey.com")
+    }
+
     private fun isVideoRequest(request: WebResourceRequest): Boolean {
         val secFetchDest = getHeaderIgnoreCase(request, "Sec-Fetch-Dest").lowercase()
         if (secFetchDest == "video") return true
@@ -722,6 +740,11 @@ class MainActivity : AppCompatActivity() {
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url.toString()
+
+            // Atelier Nancey : aucune restriction (toutes les images, vidéos, scripts et ressources passent)
+            if (isCurrentUrlAtelierNancey(currentMainUrl)) {
+                return super.shouldInterceptRequest(view, request)
+            }
 
             try {
                 val reqUri = Uri.parse(url)
@@ -790,6 +813,10 @@ class MainActivity : AppCompatActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
             val frameType = if (request.isForMainFrame) "MAIN" else "SUB"
+            // Sur Atelier Nancey, les sous-cadres (embeds vidéo/cartes/etc.) passent sans restriction
+            if (!request.isForMainFrame && isCurrentUrlAtelierNancey(currentMainUrl)) {
+                return false
+            }
             return if (isUrlAllowed(url)) {
                 android.util.Log.i(TAG_NAV, "ALLOW [$frameType] $url")
                 if (request.isForMainFrame) {
@@ -1048,8 +1075,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Block video downloads
-            if (finalMimeType.startsWith("video/") || finalFileName.endsWith(".mp4") || finalFileName.endsWith(".webm") || finalFileName.endsWith(".mkv")) {
+            // Block video downloads (sauf sur Atelier Nancey en mode sans restriction)
+            if (!isCurrentUrlAtelierNancey(currentMainUrl) &&
+                (finalMimeType.startsWith("video/") || finalFileName.endsWith(".mp4") || finalFileName.endsWith(".webm") || finalFileName.endsWith(".mkv"))
+            ) {
                 Toast.makeText(this, R.string.video_download_blocked, Toast.LENGTH_LONG).show()
                 return
             }
