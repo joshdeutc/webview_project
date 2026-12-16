@@ -8,7 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -17,6 +19,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -24,6 +27,7 @@ import android.webkit.*
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
 import android.app.Activity
 import android.widget.TextView
 import android.widget.Toast
@@ -35,6 +39,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import java.io.ByteArrayInputStream
 
@@ -153,6 +158,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnNavAntigravity: Button
     private lateinit var btnNavAtelierNancey: Button
 
+    // Barre vocale Antigravity Remote
+    private lateinit var antigravityVoiceBar: LinearLayout
+    private lateinit var txtVoicePreview: TextView
+    private lateinit var btnVoiceHold: MaterialButton
+    private lateinit var btnVoiceStop: MaterialButton
+    private lateinit var btnVoiceTtsToggle: MaterialButton
+    private lateinit var voiceController: AntigravityVoiceController
+
     private var webViewBasePaddingBottom: Int = 0
     private var progressAnimator: android.animation.ValueAnimator? = null
 
@@ -253,7 +266,11 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            pendingAudioPermissionRequest?.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+            if (pendingAudioPermissionRequest != null) {
+                pendingAudioPermissionRequest?.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+            } else {
+                Toast.makeText(this, "Micro prêt — maintenez le bouton pour parler", Toast.LENGTH_SHORT).show()
+            }
         } else {
             pendingAudioPermissionRequest?.deny()
         }
@@ -389,6 +406,13 @@ class MainActivity : AppCompatActivity() {
         btnNavAntigravity = findViewById(R.id.btnNavAntigravity)
         btnNavAtelierNancey = findViewById(R.id.btnNavAtelierNancey)
 
+        antigravityVoiceBar = findViewById(R.id.antigravityVoiceBar)
+        txtVoicePreview = findViewById(R.id.txtVoicePreview)
+        btnVoiceHold = findViewById(R.id.btnVoiceHold)
+        btnVoiceStop = findViewById(R.id.btnVoiceStop)
+        btnVoiceTtsToggle = findViewById(R.id.btnVoiceTtsToggle)
+        setupAntigravityVoice()
+
         findViewById<View>(R.id.btnGoBack).setOnClickListener {
             blockedOverlay.visibility = View.GONE
             loadNotube()
@@ -436,6 +460,7 @@ class MainActivity : AppCompatActivity() {
             MessengerEngine.openMessengerHomeIfOutsideMessages()
         }
         MessengerEngine.setUserVisible(isActivityResumed)
+        updateVoiceBarVisibility(MESSENGER_URL)
         hideSplash()
     }
 
@@ -451,6 +476,7 @@ class MainActivity : AppCompatActivity() {
         if (isActivityResumed) {
             webView.onResume()
         }
+        updateVoiceBarVisibility(url)
         loadUrlWithSettings(url)
     }
 
@@ -505,6 +531,7 @@ class MainActivity : AppCompatActivity() {
 
         webView.webViewClient = NoTubeWebViewClient()
         webView.webChromeClient = chromeClient
+        webView.addJavascriptInterface(voiceController.JsBridge(), "AntigravityVoiceBridge")
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             handleDownload(url, userAgent, contentDisposition, mimeType)
@@ -708,6 +735,102 @@ class MainActivity : AppCompatActivity() {
         return host == "ateliernancey.com" || host.endsWith(".ateliernancey.com")
     }
 
+    private fun isCurrentUrlAntigravity(urlToCheck: String = currentMainUrl): Boolean {
+        val host = try {
+            Uri.parse(urlToCheck).host?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        return host == "antigravity.google" || host.endsWith(".antigravity.google")
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupAntigravityVoice() {
+        voiceController = AntigravityVoiceController(
+            this,
+            object : AntigravityVoiceController.Callbacks {
+                override fun onVoiceStateChanged(state: AntigravityVoiceController.State, statusText: String) {
+                    btnVoiceHold.text = statusText
+                    val tint = when (state) {
+                        AntigravityVoiceController.State.LISTENING -> Color.parseColor("#DC2626")
+                        AntigravityVoiceController.State.WAITING_AI -> Color.parseColor("#0EA5E9")
+                        AntigravityVoiceController.State.SPEAKING -> Color.parseColor("#10B981")
+                        else -> Color.parseColor("#4F46E5")
+                    }
+                    btnVoiceHold.backgroundTintList = ColorStateList.valueOf(tint)
+                    btnVoiceStop.visibility = if (state == AntigravityVoiceController.State.SPEAKING) View.VISIBLE else View.GONE
+                    if (state == AntigravityVoiceController.State.IDLE) {
+                        txtVoicePreview.visibility = View.GONE
+                    }
+                }
+
+                override fun onPartialTranscript(text: String) {
+                    txtVoicePreview.text = "« $text »"
+                    txtVoicePreview.visibility = View.VISIBLE
+                }
+
+                override fun onPromptReadyToSend(prompt: String) {
+                    txtVoicePreview.text = "Envoyé : « $prompt »"
+                    txtVoicePreview.visibility = View.VISIBLE
+                    if (!isCurrentUrlAntigravity(currentMainUrl)) return
+                    voiceController.notifyWaitingForAi()
+                    webView.evaluateJavascript(voiceController.buildSendPromptJs(prompt)) { result ->
+                        if (result == "\"NO_INPUT\"") {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Zone de saisie Antigravity non détectée sur cette page",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            voiceController.cancelAll()
+                        }
+                    }
+                }
+
+                override fun onVoiceError(message: String) {
+                    Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+                }
+
+                override fun onNeedMicPermission() {
+                    requestAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        )
+
+        btnVoiceHold.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    voiceController.startHoldToTalk()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    voiceController.releaseHoldToTalk()
+                    true
+                }
+                else -> false
+            }
+        }
+
+        btnVoiceStop.setOnClickListener {
+            voiceController.stopSpeaking()
+        }
+
+        btnVoiceTtsToggle.setOnClickListener {
+            voiceController.autoSpeakEnabled = !voiceController.autoSpeakEnabled
+            if (!voiceController.autoSpeakEnabled) {
+                voiceController.stopSpeaking()
+            }
+            btnVoiceTtsToggle.text = if (voiceController.autoSpeakEnabled) "🔊" else "🔇"
+        }
+    }
+
+    private fun updateVoiceBarVisibility(url: String) {
+        val visible = !isShowingMessenger && isCurrentUrlAntigravity(url)
+        antigravityVoiceBar.visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible && ::voiceController.isInitialized) {
+            voiceController.cancelAll()
+        }
+    }
+
     private fun isVideoRequest(request: WebResourceRequest): Boolean {
         val secFetchDest = getHeaderIgnoreCase(request, "Sec-Fetch-Dest").lowercase()
         if (secFetchDest == "video") return true
@@ -852,6 +975,7 @@ class MainActivity : AppCompatActivity() {
             showProgress()
             errorOverlay.visibility = View.GONE
             applySettingsForUrl(url)
+            updateVoiceBarVisibility(url)
             if (isCurrentUrlMessenger(url)) {
                 injectMessengerMediaBlocker(view)
             }
@@ -862,6 +986,7 @@ class MainActivity : AppCompatActivity() {
             android.util.Log.i(TAG_NAV, "PAGE_DONE $url")
             hideProgress()
             hideSplash()
+            updateVoiceBarVisibility(url)
             injectDarkModeEnhancements(view)
             if (isCurrentUrlMessenger(url)) {
                 injectMessengerMediaBlocker(view)
@@ -1514,6 +1639,9 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         isActivityResumed = false
+        if (::voiceController.isInitialized) {
+            voiceController.cancelAll()
+        }
         MessengerEngine.setUserVisible(false)
         if (!isShowingMessenger) {
             webView.onPause()
@@ -1532,6 +1660,9 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         isActivityResumed = false
+        if (::voiceController.isInitialized) {
+            voiceController.destroy()
+        }
         MessengerEngine.setUserVisible(false)
         MessengerEngine.detachFromActivity(this, if (::webViewContainer.isInitialized) webViewContainer else null)
         try {
