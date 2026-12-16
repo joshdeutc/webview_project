@@ -55,15 +55,49 @@ class AntigravityVoiceController(
         fun onPromptReadyToSend(prompt: String)
         fun onVoiceError(message: String)
         fun onNeedMicPermission()
+        fun onDebugLogsChanged(logsText: String)
     }
 
     companion object {
         private const val TAG = "NTP_VOICE"
         private const val SAMPLE_RATE = 16000
+        private const val MAX_DEBUG_LOGS = 35
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val debugLogs = ArrayDeque<String>()
+    private val logLock = Any()
+
+    private fun logDebug(msg: String) {
+        Log.i(TAG, msg)
+        val ts = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date())
+        val line = "[$ts] $msg"
+        val snapshot: String
+        synchronized(logLock) {
+            debugLogs.addFirst(line)
+            while (debugLogs.size > MAX_DEBUG_LOGS) {
+                debugLogs.removeLast()
+            }
+            snapshot = debugLogs.joinToString("\n")
+        }
+        mainHandler.post {
+            callbacks.onDebugLogsChanged(snapshot)
+        }
+    }
+
+    fun getDebugLogsSnapshot(): String {
+        synchronized(logLock) {
+            return if (debugLogs.isEmpty()) "Aucun log vocal pour le moment." else debugLogs.joinToString("\n")
+        }
+    }
+
+    fun clearDebugLogs() {
+        synchronized(logLock) {
+            debugLogs.clear()
+        }
+        callbacks.onDebugLogsChanged("Logs effacés.")
+    }
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -91,6 +125,7 @@ class AntigravityVoiceController(
                 tts?.language = Locale.getDefault()
                 ttsReady = true
             }
+            logDebug("TTS init OK (fr_support=$ttsReady, lang=${tts?.language})")
             tts?.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -100,6 +135,7 @@ class AntigravityVoiceController(
             tts?.setSpeechRate(1.08f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
+                    logDebug("TTS start utterance=$utteranceId")
                     mainHandler.post {
                         callbacks.onVoiceStateChanged(State.SPEAKING, "🔊 Antigravity parle…")
                     }
@@ -107,6 +143,7 @@ class AntigravityVoiceController(
 
                 override fun onDone(utteranceId: String?) {
                     if (utteranceId?.startsWith("last_") == true) {
+                        logDebug("TTS done")
                         mainHandler.post {
                             callbacks.onVoiceStateChanged(State.IDLE, "🎙️ Maintenir pour parler")
                         }
@@ -115,13 +152,14 @@ class AntigravityVoiceController(
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
+                    logDebug("TTS error utterance=$utteranceId")
                     mainHandler.post {
                         callbacks.onVoiceStateChanged(State.IDLE, "🎙️ Maintenir pour parler")
                     }
                 }
             })
         } else {
-            Log.w(TAG, "TTS init failed with status=$status")
+            logDebug("TTS init FAILED status=$status")
         }
     }
 
@@ -129,10 +167,12 @@ class AntigravityVoiceController(
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
+            logDebug("RECORD_AUDIO manquant -> demande permission")
             callbacks.onNeedMicPermission()
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            logDebug("SpeechRecognizer indisponible")
             callbacks.onVoiceError("Reconnaissance vocale indisponible sur cet appareil.")
             return
         }
@@ -150,6 +190,7 @@ class AntigravityVoiceController(
         recognizer.setRecognitionListener(createRecognitionListener())
 
         val startedWithBuiltInMic = tryStartWithBuiltInMicPipe(recognizer)
+        logDebug("Hold start: pipeBuiltInMic=$startedWithBuiltInMic sdk=${Build.VERSION.SDK_INT}")
         if (!startedWithBuiltInMic) {
             usingAudioPipe = false
             recognizer.startListening(createBaseRecognizerIntent())
@@ -160,6 +201,7 @@ class AntigravityVoiceController(
     fun releaseHoldToTalk() {
         if (!isHolding) return
         isHolding = false
+        logDebug("Hold release (usingPipe=$usingAudioPipe, partialLen=${lastPartialText.length})")
         callbacks.onVoiceStateChanged(State.PROCESSING_SPEECH, "⏳ Finalisation…")
 
         if (usingAudioPipe) {
@@ -169,7 +211,7 @@ class AntigravityVoiceController(
         try {
             speechRecognizer?.stopListening()
         } catch (e: Exception) {
-            Log.w(TAG, "stopListening error: ${e.message}")
+            logDebug("stopListening err: ${e.message}")
         }
     }
 
@@ -384,11 +426,17 @@ class AntigravityVoiceController(
 
     private fun createRecognitionListener(): RecognitionListener {
         return object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
+            override fun onReadyForSpeech(params: Bundle?) {
+                logDebug("STT onReadyForSpeech")
+            }
+            override fun onBeginningOfSpeech() {
+                logDebug("STT onBeginningOfSpeech")
+            }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() {
+                logDebug("STT onEndOfSpeech")
+            }
 
             override fun onPartialResults(partialResults: Bundle?) {
                 val partial = partialResults
@@ -411,6 +459,7 @@ class AntigravityVoiceController(
                     ?.ifEmpty { lastPartialText }
                     ?: lastPartialText
 
+                logDebug("STT onResults: \"$text\"")
                 if (text.isNotEmpty()) {
                     callbacks.onPromptReadyToSend(text)
                 } else {
@@ -422,13 +471,26 @@ class AntigravityVoiceController(
                 val wasUsingPipe = usingAudioPipe
                 val partial = lastPartialText
                 cleanupAudioPipe()
+                val errName = when (error) {
+                    SpeechRecognizer.ERROR_AUDIO -> "AUDIO"
+                    SpeechRecognizer.ERROR_CLIENT -> "CLIENT"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "PERMS"
+                    SpeechRecognizer.ERROR_NETWORK -> "NETWORK"
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "NET_TIMEOUT"
+                    SpeechRecognizer.ERROR_NO_MATCH -> "NO_MATCH"
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "BUSY"
+                    SpeechRecognizer.ERROR_SERVER -> "SERVER"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "SPEECH_TIMEOUT"
+                    else -> "CODE_$error"
+                }
+                logDebug("STT onError=$errName ($error) pipe=$wasUsingPipe holding=$isHolding partial=\"$partial\"")
 
                 // Si le service de reconnaissance rejette EXTRA_AUDIO_SOURCE avant tout résultat,
                 // bascule automatiquement vers le mode standard pendant le maintien.
                 if (wasUsingPipe && isHolding && partial.isEmpty() &&
                     (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO)
                 ) {
-                    Log.w(TAG, "EXTRA_AUDIO_SOURCE non accepté (err=$error), bascule mode standard")
+                    logDebug("Bascule fallback STT standard")
                     speechRecognizer?.startListening(createBaseRecognizerIntent())
                     return
                 }
@@ -442,7 +504,7 @@ class AntigravityVoiceController(
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                     callbacks.onVoiceStateChanged(State.IDLE, "🎙️ Aucune parole détectée")
                 } else {
-                    callbacks.onVoiceError("Erreur micro ($error)")
+                    callbacks.onVoiceError("Erreur micro ($errName)")
                     callbacks.onVoiceStateChanged(State.IDLE, "🎙️ Maintenir pour parler")
                 }
             }
@@ -474,6 +536,7 @@ class AntigravityVoiceController(
         fun onAssistantResponse(text: String?) {
             val clean = text?.trim() ?: return
             if (clean.isEmpty()) return
+            logDebug("JS réponse IA (${clean.length} chars): ${clean.take(60)}…")
             mainHandler.post {
                 speakResponse(clean)
             }
@@ -482,7 +545,7 @@ class AntigravityVoiceController(
         @JavascriptInterface
         fun onBridgeLog(msg: String?) {
             if (!msg.isNullOrBlank()) {
-                Log.d(TAG, "JS: $msg")
+                logDebug("JS: $msg")
             }
         }
     }
@@ -598,7 +661,9 @@ class AntigravityVoiceController(
                 var input = findInput();
                 if (!input) {
                     if (window.AntigravityVoiceBridge) {
-                        window.AntigravityVoiceBridge.onBridgeLog('Input composer introuvable sur la page');
+                        var taCount = queryAllDeep('textarea').length;
+                        var ceCount = queryAllDeep('[contenteditable="true"]').length;
+                        window.AntigravityVoiceBridge.onBridgeLog('Input introuvable (ta=' + taCount + ', ce=' + ceCount + ', url=' + location.pathname + ')');
                     }
                     return 'NO_INPUT';
                 }
@@ -607,13 +672,23 @@ class AntigravityVoiceController(
                 var baselineCount = initialNodes.length;
                 var baselineLastText = baselineCount > 0 ? extractSpeechText(initialNodes[baselineCount - 1]) : '';
 
+                if (window.AntigravityVoiceBridge) {
+                    window.AntigravityVoiceBridge.onBridgeLog('Input OK: ' + input.tagName + ' id=' + (input.id || '-') + ' baseline=' + baselineCount);
+                }
+
                 setInputValue(input, prompt);
 
                 setTimeout(function() {
                     var sendBtn = findSendButton(input);
                     if (sendBtn) {
+                        if (window.AntigravityVoiceBridge) {
+                            window.AntigravityVoiceBridge.onBridgeLog('Click Send: ' + (sendBtn.getAttribute('aria-label') || sendBtn.textContent || 'btn').trim());
+                        }
                         sendBtn.click();
                     } else {
+                        if (window.AntigravityVoiceBridge) {
+                            window.AntigravityVoiceBridge.onBridgeLog('Pas de bouton Send -> Enter fallback');
+                        }
                         input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                         input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                     }

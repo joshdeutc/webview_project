@@ -164,6 +164,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnVoiceHold: MaterialButton
     private lateinit var btnVoiceStop: MaterialButton
     private lateinit var btnVoiceTtsToggle: MaterialButton
+    private lateinit var btnVoiceDebugToggle: MaterialButton
+    private lateinit var txtVoiceDebugLogs: TextView
     private lateinit var voiceController: AntigravityVoiceController
 
     private var webViewBasePaddingBottom: Int = 0
@@ -411,6 +413,9 @@ class MainActivity : AppCompatActivity() {
         btnVoiceHold = findViewById(R.id.btnVoiceHold)
         btnVoiceStop = findViewById(R.id.btnVoiceStop)
         btnVoiceTtsToggle = findViewById(R.id.btnVoiceTtsToggle)
+        btnVoiceDebugToggle = findViewById(R.id.btnVoiceDebugToggle)
+        txtVoiceDebugLogs = findViewById(R.id.txtVoiceDebugLogs)
+        txtVoiceDebugLogs.movementMethod = android.text.method.ScrollingMovementMethod()
         setupAntigravityVoice()
 
         findViewById<View>(R.id.btnGoBack).setOnClickListener {
@@ -794,6 +799,10 @@ class MainActivity : AppCompatActivity() {
                 override fun onNeedMicPermission() {
                     requestAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
+
+                override fun onDebugLogsChanged(logsText: String) {
+                    txtVoiceDebugLogs.text = logsText
+                }
             }
         )
 
@@ -821,6 +830,14 @@ class MainActivity : AppCompatActivity() {
                 voiceController.stopSpeaking()
             }
             btnVoiceTtsToggle.text = if (voiceController.autoSpeakEnabled) "🔊" else "🔇"
+        }
+
+        btnVoiceDebugToggle.setOnClickListener {
+            val show = txtVoiceDebugLogs.visibility != View.VISIBLE
+            txtVoiceDebugLogs.visibility = if (show) View.VISIBLE else View.GONE
+            if (show) {
+                txtVoiceDebugLogs.text = voiceController.getDebugLogsSnapshot()
+            }
         }
     }
 
