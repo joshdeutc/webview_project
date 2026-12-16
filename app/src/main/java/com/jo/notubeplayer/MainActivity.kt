@@ -741,7 +741,8 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             ""
         }
-        return host == "antigravity.google" || host.endsWith(".antigravity.google")
+        return host == "antigravity.google.com" || host.endsWith(".antigravity.google.com") ||
+            host == "antigravity.google" || host.endsWith(".antigravity.google")
     }
 
     @SuppressLint("ClickableViewAccessibility")
