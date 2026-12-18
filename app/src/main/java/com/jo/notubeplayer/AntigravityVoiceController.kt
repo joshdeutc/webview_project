@@ -106,6 +106,7 @@ class AntigravityVoiceController(
 
     private var isHolding = false
     private var usingAudioPipe = false
+    private var pipeSupported = true
     private var lastPartialText = ""
     private val isStreamingAudio = AtomicBoolean(false)
     private var activeAudioRecord: AudioRecord? = null
@@ -189,7 +190,7 @@ class AntigravityVoiceController(
         speechRecognizer = recognizer
         recognizer.setRecognitionListener(createRecognitionListener())
 
-        val startedWithBuiltInMic = tryStartWithBuiltInMicPipe(recognizer)
+        val startedWithBuiltInMic = if (pipeSupported) tryStartWithBuiltInMicPipe(recognizer) else false
         logDebug("Hold start: pipeBuiltInMic=$startedWithBuiltInMic sdk=${Build.VERSION.SDK_INT}")
         if (!startedWithBuiltInMic) {
             usingAudioPipe = false
@@ -490,7 +491,8 @@ class AntigravityVoiceController(
                 if (wasUsingPipe && isHolding && partial.isEmpty() &&
                     (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO)
                 ) {
-                    logDebug("Bascule fallback STT standard")
+                    pipeSupported = false
+                    logDebug("Bascule fallback STT standard (pipe désactivé)")
                     speechRecognizer?.startListening(createBaseRecognizerIntent())
                     return
                 }
@@ -571,6 +573,13 @@ class AntigravityVoiceController(
                             if (el.shadowRoot) {
                                 out = out.concat(queryAllDeep(selector, el.shadowRoot));
                             }
+                            if (el.tagName === 'IFRAME') {
+                                try {
+                                    if (el.contentDocument) {
+                                        out = out.concat(queryAllDeep(selector, el.contentDocument));
+                                    }
+                                } catch(errIframe) {}
+                            }
                         });
                     } catch(e) {}
                     return out;
@@ -585,8 +594,13 @@ class AntigravityVoiceController(
                 }
 
                 function findInput() {
-                    var candidates = queryAllDeep('textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"], input[type="text"]')
-                        .filter(isVisible);
+                    var raw = queryAllDeep('textarea, [contenteditable], [role="textbox"], input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])');
+                    var candidates = raw.filter(function(el) {
+                        if (!isVisible(el)) return false;
+                        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return true;
+                        if (el.isContentEditable) return true;
+                        return el.getAttribute('role') === 'textbox';
+                    });
                     if (!candidates.length) return null;
                     // Privilégier le champ le plus bas (zone de chat)
                     candidates.sort(function(a, b) {
@@ -662,8 +676,13 @@ class AntigravityVoiceController(
                 if (!input) {
                     if (window.AntigravityVoiceBridge) {
                         var taCount = queryAllDeep('textarea').length;
-                        var ceCount = queryAllDeep('[contenteditable="true"]').length;
-                        window.AntigravityVoiceBridge.onBridgeLog('Input introuvable (ta=' + taCount + ', ce=' + ceCount + ', url=' + location.pathname + ')');
+                        var ceCount = queryAllDeep('[contenteditable]').length;
+                        var tbCount = queryAllDeep('[role="textbox"]').length;
+                        var iframes = queryAllDeep('iframe').map(function(f) { return f.src || 'inline'; }).join(',');
+                        window.AntigravityVoiceBridge.onBridgeLog(
+                            'Input introuvable (ta=' + taCount + ', ce=' + ceCount + ', tb=' + tbCount +
+                            ', iframes=[' + iframes + '], url=' + location.pathname + ')'
+                        );
                     }
                     return 'NO_INPUT';
                 }
