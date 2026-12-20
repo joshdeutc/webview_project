@@ -22,10 +22,9 @@ dependencyResolutionManagement {
 rootProject.name = "NoTubePlayer"
 include(":app")
 include(":discord_personal")
-include(":tapology")
+include(":cinema")
 include(":link_trash")
 include(":notif_simulator")
-include(":anime_sama")
 include(":fetlife")
 include(":bdsmsutra")
 include(":monlycee")

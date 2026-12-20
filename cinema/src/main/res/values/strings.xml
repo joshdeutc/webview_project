@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Cinéma</string>
+    <string name="no_internet">Pas de connexion Internet</string>
+    <string name="retry">Réessayer</string>
+    <string name="blocked_message">Site bloqué : %1$s</string>
+    <string name="go_home">Retour à l\'onglet</string>
+</resources>
