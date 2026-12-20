@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">MonLycée</string>
+    <string name="connecting">Connexion en cours…</string>
+    <string name="renewing_session">Renouvellement de la session…</string>
+    <string name="retry">Réessayer</string>
+    <string name="reconnect">Se reconnecter</string>
+    <string name="home">Accueil</string>
+    <string name="menu_refresh_session">Rafraîchir la session</string>
+    <string name="menu_logout">Déconnexion</string>
+    <string name="menu_home">Accueil</string>
+    <string name="menu_pin_screen">Épingler l\'écran</string>
+    <string name="menu_parent_settings">Paramètres (Parent)</string>
+    <string name="blocked_title">Site non autorisé</string>
+    <string name="blocked_desc">Ce site ne fait pas partie des adresses autorisées.</string>
+    <string name="back_home">Retour à l\'accueil</string>
+    <string name="logged_out_message">Session déconnectée. Appuyez sur Réessayer pour vous reconnecter.</string>
+    <string name="error_invalid_key">Clé API invalide (401). Vérifiez la configuration.</string>
+    <string name="error_missing_config">Serveur ou clé API non configurés (voir local.properties ou Paramètres parent).</string>
+    <string name="error_https_required">L\'URL du serveur doit obligatoirement utiliser HTTPS.</string>
+    <string name="error_session_expired_max">La session ENT n\'a pas pu être renouvelée après 2 tentatives.</string>
+    <string name="download_started">Téléchargement lancé…</string>
+    <string name="download_failed">Échec du téléchargement.</string>
+</resources>

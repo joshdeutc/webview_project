@@ -1,0 +1,5 @@
+# Copier ce fichier vers local.properties (non versionné) et renseigner vos valeurs :
+sdk.dir=C\:\\Users\\jo\\AppData\\Local\\Android\\Sdk
+SERVER_URL=https://votre-serveur.exemple.com
+API_KEY=votre_cle_api_secrete
+PARENT_PIN=1234

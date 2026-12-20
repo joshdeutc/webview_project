@@ -1,0 +1,2 @@
+-keepattributes SourceFile,LineNumberTable
+-keep class fr.monlycee.kiosk.** { *; }

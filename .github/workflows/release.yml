@@ -39,6 +39,9 @@ jobs:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          MONLYCEE_SERVER_URL: ${{ secrets.MONLYCEE_SERVER_URL }}
+          MONLYCEE_API_KEY: ${{ secrets.MONLYCEE_API_KEY }}
+          MONLYCEE_PARENT_PIN: ${{ secrets.MONLYCEE_PARENT_PIN }}
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Clean up Keystore file
