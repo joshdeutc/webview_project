@@ -41,15 +41,14 @@ import java.io.ByteArrayInputStream
 import java.net.URLDecoder
 
 /**
- * Cinéma — Hub streaming unifié (Anime Sama, Watch Wrestling, UFC, Watch Luna, Netflix).
+ * Cinéma — Hub streaming unifié (Anime Sama, Watch Wrestling, Watch Luna, Netflix).
  * Réutilise com.jo.tapology afin de conserver la whitelist Custos existante.
  */
 class MainActivity : AppCompatActivity() {
 
     enum class CinemaTab(val label: String, val homeUrl: String, val bypassAdBlock: Boolean = false) {
-        ANIME_SAMA("Anime Sama", "https://anime-sama.to/"),
+        ANIME_SAMA("Anime Sama", "https://anime-sama.tv/"),
         WATCH_WRESTLING("Watch Wrestling", "https://watchwrestling.ae/"),
-        UFC("UFC", "https://www.ufc.com/embedded"),
         WATCH_LUNA("Watch Luna", "https://watchluna.to/"),
         NETFLIX("Netflix", "https://www.netflix.com/", bypassAdBlock = true)
     }
@@ -57,15 +56,22 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "CINEMA"
 
+        private val BLOCKED_DOMAINS = listOf(
+            "youtube.com",
+            "youtube-nocookie.com",
+            "youtu.be"
+        )
+
         private val ALLOWED_DOMAINS = listOf(
             // Anime Sama & hébergeurs vidéo
-            "anime-sama.to", "anime-sama.pw", "anime-sama.org", "anime-sama.fr",
+            "anime-sama.tv", "anime-sama.to", "anime-sama.si",
+            "anime-sama.pw", "anime-sama.org", "anime-sama.fr",
             "sibnet.ru", "video.sibnet.ru", "sendvid.com",
             "vidmoly.me", "vidmoly.to", "vidmoly.net",
             "streamtape.com", "streamtape.to", "streamtape.net",
             "myvi.tv", "myvi.ru", "oneupload.to", "movembed.cc",
 
-            // Watch Wrestling & UFC & passerelles/hébergeurs vidéo
+            // Watch Wrestling & passerelles/hébergeurs vidéo
             "watchwrestling.ae", "watchwrestling.in", "watchwrestling.ai",
             "watchwrestling.so", "watchwrestling.to",
             "afiyukent.one", "fastvid.xyz",
@@ -76,9 +82,6 @@ class MainActivity : AppCompatActivity() {
             "dood.to", "doodstream.com", "dood.so", "dood.ws", "dood.watch",
             "filemoon.sx", "filemoon.to", "filemoon.in",
             "mixdrop.co", "mixdrop.to",
-            "ufc.com", "youtube.com", "youtube-nocookie.com", "youtu.be",
-            "googlevideo.com", "ytimg.com", "imggaming.com", "pub.network",
-            "lndg.page", "addtoany.com",
 
             // Watch Luna & hébergeurs courants
             "watchluna.to", "watchluna.com",
@@ -315,6 +318,9 @@ class MainActivity : AppCompatActivity() {
             }
             if (scheme != "http" && scheme != "https") return false
             val host = uri.host?.lowercase() ?: return false
+            if (BLOCKED_DOMAINS.any { blocked -> host == blocked || host.endsWith(".$blocked") }) {
+                return false
+            }
             ALLOWED_DOMAINS.any { domain -> host == domain || host.endsWith(".$domain") }
         } catch (_: Exception) {
             false
@@ -354,6 +360,14 @@ class MainActivity : AppCompatActivity() {
                 return false
             }
             Log.w(TAG, "BLOCKED [${tab.label}] $rawUrl")
+            if (request.isForMainFrame) {
+                val host = try { Uri.parse(rawUrl).host } catch (_: Exception) { null }
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.blocked_message, host ?: rawUrl),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
             return true
         }
 
